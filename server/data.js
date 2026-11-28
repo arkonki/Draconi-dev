@@ -2,6 +2,7 @@ import { pool, withTransaction } from './db.js';
 import { assertCanCreateCampaign, canCampaignRoleWrite, isCampaignGmRole } from './campaignRoles.js';
 import { HttpError } from './http.js';
 import { createChangeEventHorizon } from './changeHorizon.js';
+import { lockCampaignsTouchedBy } from './campaignLock.js';
 import { canEditNote } from '../shared/noteAccess.js';
 import { prepareChatMessage } from './chatMessages.js';
 import { itemBundle } from '../shared/encumbrance.js';
@@ -967,6 +968,7 @@ export async function executeDataQuery(user, request) {
     const transactionCtx = await accessContext(user, client);
     if (action === 'insert' || action === 'upsert') {
       const values = Array.isArray(payload) ? payload : [payload];
+      await lockCampaignsTouchedBy(client, table, values);
       const inserted = [];
       for (const value of values) inserted.push(await insertOne(table, value, transactionCtx, client, action === 'upsert' ? onConflict : null));
       return inserted.filter(Boolean);
@@ -979,6 +981,7 @@ export async function executeDataQuery(user, request) {
 
     if (table === 'encounter_combatants' && action === 'delete') assertCombatantChange(candidates, transactionCtx, 'delete');
     if (action === 'delete') {
+      await lockCampaignsTouchedBy(client, table, candidates);
       const { rows } = await client.query(`DELETE FROM "${table}" WHERE id = ANY($1::uuid[]) RETURNING *`, [ids]);
       return rows.map((row) => outwardAliases(table, row));
     }
@@ -1008,6 +1011,8 @@ export async function executeDataQuery(user, request) {
       if (keys.length === 0) return candidates;
       affectsAccess = keys.some((key) => ACCESS_COLUMNS.has(key));
       const assignments = keys.map((key, index) => `"${key}" = $${index + 1}`).join(', ');
+      // The campaign first, then the rows: see campaignLock.js. A moved row reaches its new campaign too.
+      await lockCampaignsTouchedBy(client, table, [...candidates, prepared]);
       await lockVitalRows(table, ids, prepared, client);
       if (ifUnchangedSince !== undefined && ifUnchangedSince !== null) {
         await assertUnchangedSince(table, ids, ifUnchangedSince, client);
@@ -1049,12 +1054,16 @@ const advanceChangeEventHorizon = createChangeEventHorizon({
     const { rows } = await pool.query('SELECT last_value, is_called FROM app_change_events_id_seq');
     return rows[0].is_called ? Number(rows[0].last_value) : 0;
   },
-  readSnapshot: async () => {
-    const { rows } = await pool.query(
-      `SELECT pg_snapshot_xmin(snapshot)::text AS xmin, pg_snapshot_xmax(snapshot)::text AS xmax
-       FROM pg_current_snapshot() AS snapshot`,
-    );
-    return { xmin: BigInt(rows[0].xmin), xmax: BigInt(rows[0].xmax) };
+  // Takes a transaction id of its own, newer than every id handed out so far. It is used only when
+  // new change events appeared since the last call, so it never uses more ids than the writes do.
+  assignTransactionId: async () => {
+    const { rows } = await pool.query('SELECT pg_current_xact_id()::text AS xid');
+    return BigInt(rows[0].xid);
+  },
+  // Run after the transaction above has finished, so its own id does not hold the horizon back.
+  readOldestRunning: async () => {
+    const { rows } = await pool.query('SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS xmin');
+    return BigInt(rows[0].xmin);
   },
 });
 

@@ -45,6 +45,13 @@ Keep the self-hosted Node.js/PostgreSQL app responsive when several players, a G
 - The admin performance endpoint reports socket counts, notifications, coalesced signals, shared queries, fetched and delivered events, skipped clients, authorization rejections, and delivery errors.
 - HTTP polling remains as a compatibility and reconnect fallback.
 - Realtime readers stop at a change-event horizon (`server/changeHorizon.js`): event ids are assigned before commit, so cursors only advance over ids whose transactions have all finished. A slow transaction can no longer make its event disappear behind a faster one; events above the horizon are delivered when that transaction ends. The admin performance endpoint counts these waits as `horizonWaits`.
+- The horizon's bound is a freshly assigned transaction id (`pg_current_xact_id()`), not a snapshot's `xmax`. `xmax` is only one past the newest finished transaction, so a transaction that took its id earlier and was still waiting for a lock fell outside it, and its events could still be skipped. One id is taken only when new events appeared, so it never uses more ids than the writes themselves.
+
+### Write lock order
+
+- Every write to a campaign's characters, fights, fighters, notes, inventory, tasks, tables, ideas, time tracker, members or memberships bumps the campaign's revision in a trigger, which locks that campaign's `parties` row; a fighter's change also locks its fight. Those trigger locks used to come last, after the row being changed, so a player marking a turn and the GM advancing the round (or dealing damage) each held a row the other wanted next, and PostgreSQL cancelled one of them as a deadlock.
+- `server/campaignLock.js` now locks the campaign row(s) a write can reach before any other row, in id order, in the generic data API and the combat, membership and character RPCs. The MCP helper already did this. It costs no concurrency: the trigger already made writes to one campaign wait for that row in turn.
+- `npm run test:concurrency` (also part of `npm run test:live` and CI) plays a fight with six players and the GM at once and fails on any failed request, any PostgreSQL deadlock or any change a live subscriber did not receive. Before the fix, 15 seconds of that fight produced 42 deadlocks and most requests failed.
 - Queries inside a single PostgreSQL transaction or read snapshot are serialized, avoiding concurrent `client.query()` calls that are deprecated by the `pg` driver and can make snapshot behavior unreliable.
 
 ### Phase 5 — Frontend request consolidation (complete)

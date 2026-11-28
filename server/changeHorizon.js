@@ -2,25 +2,32 @@
 // lower id can become visible after a higher one. A reader that moved its cursor to the highest id
 // it could see would then skip the late event for good.
 //
-// The horizon is the highest id below which nothing can still appear. Each call notes the last id
-// handed out and the next transaction id; every id up to that point belongs to a transaction that
-// already had its transaction id. Once all transactions older than the noted one have finished,
-// those ids are settled and the horizon moves up to them.
-export function createChangeEventHorizon({ readLastAllocatedId, readSnapshot, maxCheckpoints = 256 }) {
+// The horizon is the highest id below which nothing can still appear. Each call that finds new ids
+// notes the last id handed out and then takes a fresh transaction id: every id up to that point
+// belongs to a transaction whose id is lower, because a transaction has its id before it writes.
+// Once no transaction older than the fresh one is still running, those ids are settled and the
+// horizon moves up to them.
+//
+// The fresh id must be a newly assigned one. A snapshot's xmax is only one past the newest
+// *finished* transaction: a transaction that took its id earlier and is still waiting for a lock
+// can be at or above it, and is not counted as running.
+export function createChangeEventHorizon({ readLastAllocatedId, assignTransactionId, readOldestRunning, maxCheckpoints = 256 }) {
   const checkpoints = [];
   let safeId = null;
   let inFlight = null;
 
   const advance = async () => {
-    // The id must be read before the snapshot: the argument above depends on that order.
+    // The order matters: the last id first, then the fresh transaction id, then the oldest running.
     const allocatedId = await readLastAllocatedId();
-    const { xmin, xmax } = await readSnapshot();
     const newest = checkpoints.at(-1)?.id ?? safeId ?? -1;
     if (allocatedId > newest && checkpoints.length < maxCheckpoints) {
-      checkpoints.push({ id: allocatedId, xmax });
+      checkpoints.push({ id: allocatedId, before: await assignTransactionId() });
     }
-    while (checkpoints.length > 0 && checkpoints[0].xmax <= xmin) {
-      safeId = Math.max(safeId ?? 0, checkpoints.shift().id);
+    if (checkpoints.length > 0) {
+      const oldestRunning = await readOldestRunning();
+      while (checkpoints.length > 0 && checkpoints[0].before <= oldestRunning) {
+        safeId = Math.max(safeId ?? 0, checkpoints.shift().id);
+      }
     }
     return { safeId, pending: checkpoints.length > 0 };
   };

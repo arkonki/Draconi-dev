@@ -1,4 +1,5 @@
 import { withTransaction } from './db.js';
+import { campaignsTouchedBy, lockCampaigns, lockCampaignsTouchedBy } from './campaignLock.js';
 import { assertCanCreateCampaign, loadCampaignAccess } from './campaignRoles.js';
 import { invalidateAccessContextCache } from './data.js';
 import { HttpError } from './http.js';
@@ -15,6 +16,16 @@ async function requirePartyAccess(client, user, partyId, gmOnly = false) {
   const allowed = access?.canRead && (!gmOnly || access.isGm);
   if (!allowed) throw new HttpError(403, 'Permission denied');
   return access.campaign;
+}
+
+// A fight's writes reach its campaign and, for player characters, their campaigns: lock those
+// rows before the fight or any fighter, the order every other campaign write uses (campaignLock.js).
+async function lockEncounterCampaigns(client, encounterId) {
+  await lockCampaigns(client, await campaignsTouchedBy(client, 'encounters', [{ id: encounterId }]));
+}
+
+async function lockCharacterCampaigns(client, characterId) {
+  await lockCampaignsTouchedBy(client, 'characters', [{ id: characterId }]);
 }
 
 async function requireEncounterAccess(client, user, encounterId, ownerOnly = false) {
@@ -35,6 +46,7 @@ export async function executeRpc(user, name, args = {}) {
       if (!parties[0]) throw new HttpError(404, 'Invalid invite code');
       const { rows: characters } = await client.query('SELECT user_id FROM characters WHERE id = $1', [characterId]);
       if (characters[0]?.user_id !== user.id && user.role !== 'admin') throw new HttpError(403, 'You do not own this character');
+      await lockCampaignsTouchedBy(client, 'party_members', [{ party_id: parties[0].id, character_id: characterId }]);
       await client.query(
         `INSERT INTO party_members (party_id, character_id, user_id)
          VALUES ($1, $2, $3) ON CONFLICT (party_id, character_id) DO NOTHING`,
@@ -119,6 +131,7 @@ export async function executeRpc(user, name, args = {}) {
       const characterId = requireUuid(args.p_character_id, 'p_character_id');
       const access = await loadCampaignAccess(client, user, partyId);
       if (!access?.canWrite) throw new HttpError(403, 'Permission denied');
+      await lockCampaignsTouchedBy(client, 'party_members', [{ party_id: partyId, character_id: characterId }]);
       const { rows: members } = await client.query(
         `SELECT pm.character_id, c.user_id AS owner_id
          FROM party_members pm JOIN characters c ON c.id = pm.character_id
@@ -311,6 +324,12 @@ export async function executeRpc(user, name, args = {}) {
       if (parties[0].created_by === user.id) {
         throw new HttpError(409, 'The campaign owner cannot leave. Disband the campaign or hand it over first.', 'OWNER_CANNOT_LEAVE');
       }
+      // Leaving moves this person's characters to their next campaign, so that one is locked too.
+      const { rows: seats } = await client.query(
+        'SELECT party_id, character_id FROM party_members WHERE party_id = $1 AND user_id = $2',
+        [partyId, user.id],
+      );
+      await lockCampaignsTouchedBy(client, 'party_members', [{ party_id: partyId }, ...seats]);
       const { rows: memberships } = await client.query(
         'SELECT role FROM campaign_memberships WHERE party_id = $1 AND user_id = $2 FOR UPDATE',
         [partyId, user.id],
@@ -331,6 +350,7 @@ export async function executeRpc(user, name, args = {}) {
     }
 
     if (name === 'increase_character_max_stat') {
+      await lockCharacterCampaigns(client, args.p_character_id);
       const characterId = args.character_id_input;
       const column = args.stat_name === 'hp' ? 'max_hp' : args.stat_name === 'wp' ? 'max_wp' : null;
       if (!column) throw new HttpError(400, 'stat_name must be hp or wp');
@@ -342,6 +362,7 @@ export async function executeRpc(user, name, args = {}) {
     }
 
     if (name === 'spend_solo_survivor_wp') {
+      await lockCharacterCampaigns(client, args.p_character_id);
       const characterId = args.p_character_id;
       const { rows } = await client.query(
         `SELECT c.id, c.party_id, c.user_id, c.current_wp, c.heroic_ability,
@@ -394,6 +415,7 @@ export async function executeRpc(user, name, args = {}) {
     }
 
     if (name === 'duplicate_encounter_with_combatants') {
+      await lockEncounterCampaigns(client, args.p_encounter_id);
       await requireEncounterAccess(client, user, args.p_encounter_id, true);
       const { rows } = await client.query('SELECT * FROM encounters WHERE id = $1', [args.p_encounter_id]);
       const original = rows[0];
@@ -416,6 +438,7 @@ export async function executeRpc(user, name, args = {}) {
     }
 
     if (name === 'add_character_to_encounter') {
+      await lockEncounterCampaigns(client, args.p_encounter_id);
       await requireEncounterAccess(client, user, args.p_encounter_id, true);
       const { rows } = await client.query('SELECT * FROM characters WHERE id = $1', [args.p_character_id]);
       if (!rows[0]) throw new HttpError(404, 'Character not found');
@@ -432,6 +455,7 @@ export async function executeRpc(user, name, args = {}) {
     }
 
     if (name === 'add_monster_to_encounter') {
+      await lockEncounterCampaigns(client, args.p_encounter_id);
       const encounter = await requireEncounterAccess(client, user, args.p_encounter_id, true);
       // Shared monsters, or this campaign's own; another campaign's monsters stay out of sight.
       const { rows } = await client.query('SELECT * FROM monsters WHERE id = $1 AND (party_id IS NULL OR party_id = $2)', [args.p_monster_id, encounter.party_id]);
@@ -450,6 +474,7 @@ export async function executeRpc(user, name, args = {}) {
     }
 
     if (name === 'append_to_log') {
+      await lockEncounterCampaigns(client, args.p_encounter_id);
       await requireEncounterAccess(client, user, args.p_encounter_id);
       await client.query(
         `UPDATE encounters SET log = COALESCE(log, '[]'::jsonb) || jsonb_build_array($1::jsonb) WHERE id = $2`,
@@ -459,6 +484,7 @@ export async function executeRpc(user, name, args = {}) {
     }
 
     if (name === 'advance_encounter_round') {
+      await lockEncounterCampaigns(client, args.p_encounter_id);
       await requireEncounterAccess(client, user, args.p_encounter_id, true);
       // One transaction: the next round starts, everybody is ready to act again, and the log gets its round marker.
       const { rows } = await client.query(
@@ -479,6 +505,7 @@ export async function executeRpc(user, name, args = {}) {
     }
 
     if (name === 'apply_encounter_damage') {
+      await lockEncounterCampaigns(client, args.p_encounter_id);
       const encounterId = requireUuid(args.p_encounter_id, 'p_encounter_id');
       const { rows: encounters } = await client.query('SELECT party_id, current_round FROM encounters WHERE id = $1 FOR UPDATE', [encounterId]);
       if (!encounters[0]) throw new HttpError(404, 'Encounter not found');
@@ -595,6 +622,7 @@ export async function executeRpc(user, name, args = {}) {
     }
 
     if (name === 'finish_encounter') {
+      await lockEncounterCampaigns(client, args.p_encounter_id);
       const encounterId = requireUuid(args.p_encounter_id, 'p_encounter_id');
       await requireEncounterAccess(client, user, encounterId, true);
       const { rows } = await client.query(
@@ -619,6 +647,7 @@ export async function executeRpc(user, name, args = {}) {
     }
 
     if (name === 'roll_initiative_for_combatants') {
+      await lockEncounterCampaigns(client, args.p_encounter_id);
       await requireEncounterAccess(client, user, args.p_encounter_id, true);
       const ids = Array.isArray(args.p_combatant_ids) ? args.p_combatant_ids : [];
       const results = [];
@@ -637,6 +666,8 @@ export async function executeRpc(user, name, args = {}) {
     }
 
     if (name === 'swap_initiative') {
+      const { rows: fights } = await client.query('SELECT DISTINCT encounter_id FROM encounter_combatants WHERE id = ANY($1::uuid[])', [[args.id1, args.id2].filter((id) => UUID_PATTERN.test(String(id)))]);
+      if (fights.length === 1) await lockEncounterCampaigns(client, fights[0].encounter_id);
       const { rows } = await client.query(
         'SELECT id, encounter_id, initiative_roll, initiative_slots FROM encounter_combatants WHERE id = ANY($1::uuid[])',
         [[args.id1, args.id2]],
