@@ -29,6 +29,7 @@ SUITES=(
   "housekeeping:HOUSEKEEPING:0"
   "realtime:REALTIME:0"
   "concurrency:CONCURRENCY:0"
+  "stash:STASH:0"
   "ai:AI:1"
 )
 

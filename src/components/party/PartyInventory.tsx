@@ -16,7 +16,7 @@ import { BarteringCalculator } from './BarteringCalculator';
 import { parseCost } from '../../lib/equipment';
 import { useRealtimeChannel } from '../../hooks/useRealtimeChannel';
 import { useConfirm } from '../../hooks/useConfirm';
-import { addItemsToPartyStash } from '../../lib/api/partyStash';
+import { addItemsToPartyStash, changePartyStash, StashChangedError, type StashChange } from '../../lib/api/partyStash';
 import { listingContents } from '../../../shared/encumbrance.js';
 import { makeMastercrafted } from '../../lib/mastercrafted';
 import { isService } from '../../lib/shopCart';
@@ -36,6 +36,11 @@ const coerceItemName = (name: unknown): string => {
 };
 const normalizeName = (name: unknown) => coerceItemName(name).trim().toLowerCase();
 const getItemStackKey = (name: string, description?: string) => `${normalizeName(name)}::${description || ''}`;
+
+// Someone else changed the stash first (took the last of something, moved it): say so; the caller reloads.
+const reportStashConflict = (err: unknown) => {
+  if (err instanceof StashChangedError) alert(`${err.message}. The stash now shows what is there; try again.`);
+};
 
 const generateId = (): string => {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) { return crypto.randomUUID(); }
@@ -580,23 +585,14 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
     const rows = loadableSelection.filter(row => (row.stored_in ?? null) !== target);
     if (!rows.length) return;
     try {
-      for (const row of rows) {
-        const amount = Math.min(Math.max(1, transferQuantities[row.id] || row.quantity), row.quantity);
-        const destination = inventory.find(other => other.id !== row.id && (other.stored_in ?? null) === target
-          && getItemStackKey(other.name, other.description) === getItemStackKey(row.name, row.description));
-        if (amount === row.quantity && !destination) {
-          await supabase.from('party_inventory').update({ stored_in: target }).eq('id', row.id);
-          continue;
-        }
-        if (destination) await supabase.from('party_inventory').update({ quantity: destination.quantity + amount }).eq('id', destination.id);
-        else await supabase.from('party_inventory').insert([{ party_id: partyId, name: row.name, quantity: amount, category: row.category || 'LOOT', description: row.description || '', stored_in: target }]);
-        if (amount === row.quantity) await supabase.from('party_inventory').delete().eq('id', row.id);
-        else await supabase.from('party_inventory').update({ quantity: row.quantity - amount }).eq('id', row.id);
-      }
+      // The server joins matching piles and keeps the counts from what is there now.
+      await changePartyStash(partyId, rows.map((row) => ({
+        move: { id: row.id, quantity: Math.min(Math.max(1, transferQuantities[row.id] || row.quantity), row.quantity), to: target },
+      })));
       setSelectedItemIds([]);
       setTransferQuantities({});
       await loadData();
-    } catch (err) { console.error('Failed to load cargo.', err); }
+    } catch (err) { console.error('Failed to load cargo.', err); reportStashConflict(err); loadData(); }
   };
 
   const renderStashRow = (item: PartyInventoryTableItem) => (
@@ -633,8 +629,8 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
     setSelectedItemIds([]);
 
     try {
-      const { error } = await supabase.from('party_inventory').delete().in('id', selectedItemIds);
-      if (error) throw error;
+      // Only what this person saw is removed; anything added to the same pile meanwhile stays.
+      await changePartyStash(partyId, itemsToDelete.map((item) => ({ take: { id: item.id, quantity: item.quantity, upTo: true } })));
 
       const logs = itemsToDelete.map(item => ({
         party_id: partyId, item_name: item.name, quantity: item.quantity,
@@ -657,19 +653,12 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
     const targetName = unit === 'Coins' ? 'Gold' : unit;
 
     try {
-      // 1. Delete Sold Items
-      await supabase.from('party_inventory').delete().in('id', selectedItemIds);
-
-      // 2. Add Currency
-      const existing = inventory.find(i => normalizeName(i.name) === normalizeName(targetName));
-
-      if (existing) {
-        await supabase.from('party_inventory').update({ quantity: existing.quantity + finalPrice }).eq('id', existing.id);
-      } else {
-        await supabase.from('party_inventory').insert([{
-          party_id: partyId, name: targetName, quantity: finalPrice, category: 'CURRENCY', description: `${targetName} coins`
-        }]);
+      // 1. The sold items go and the coins come in together, or not at all: the price was for exactly these.
+      const sale: StashChange[] = itemsToSell.map((item) => ({ take: { id: item.id, quantity: item.quantity } }));
+      if (finalPrice > 0) {
+        sale.push({ add: { name: targetName, quantity: finalPrice, category: 'CURRENCY', description: `${targetName} coins`, stackByName: true } });
       }
+      await changePartyStash(partyId, sale);
 
       // 3. Logs
       const logs = itemsToSell.map(item => ({
@@ -690,6 +679,8 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
       loadData();
     } catch (err) {
       console.error('Failed to process sale.', err);
+      reportStashConflict(err);
+      loadData();
     }
   };
 
@@ -722,8 +713,6 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
     setTransferQuantities({});
 
     try {
-      const rowsToUpdate: Array<{ id: string; quantity: number }> = [];
-      const idsToDelete: string[] = [];
       const logs: Array<{
         party_id: string;
         item_name: string;
@@ -736,13 +725,6 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
 
       for (const { partyItem, qty } of itemsToTransfer) {
         const safeItemName = coerceItemName(partyItem.name);
-        // 1. Decrement Party Inv
-        if (partyItem.quantity > qty) {
-          rowsToUpdate.push({ id: partyItem.id, quantity: partyItem.quantity - qty });
-        } else {
-          idsToDelete.push(partyItem.id);
-        }
-
         logs.push({
           party_id: partyId,
           item_name: safeItemName,
@@ -754,14 +736,10 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
         });
       }
 
-      if (rowsToUpdate.length > 0) {
-        await supabase.from('party_inventory').upsert(rowsToUpdate, { onConflict: 'id' });
-      }
-      if (idsToDelete.length > 0) {
-        await supabase.from('party_inventory').delete().in('id', idsToDelete);
-      }
+      // 1. Out of the stash first, from the counts it has now: if someone took some meanwhile, nothing moves.
+      await changePartyStash(partyId, itemsToTransfer.map(({ partyItem, qty }) => ({ take: { id: partyItem.id, quantity: qty } })));
 
-      // The character's side is built on the equipment the server has now, so a purchase or a dropped item
+      // 2. The character's side is built on the equipment the server has now, so a purchase or a dropped item
       // made on the character sheet a moment ago is not lost.
       await changeCharacterEquipment(character.id, (equipment) => {
         const money = { ...equipment.money };
@@ -793,6 +771,18 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
           }
         }
         return { ...equipment, money, inventory };
+      }).catch(async (error) => {
+        // The character could not be given the items: put them back rather than lose them.
+        await changePartyStash(partyId, itemsToTransfer.map(({ partyItem, qty }) => ({
+          add: {
+            name: coerceItemName(partyItem.name),
+            description: partyItem.description || '',
+            category: partyItem.category || 'LOOT',
+            quantity: qty,
+            stackByName: isCurrencyItem(partyItem.name),
+          },
+        })));
+        throw error;
       });
 
       if (logs.length > 0) {
@@ -808,7 +798,7 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
 
       setSelectedCharacterId('');
       await loadData();
-    } catch (err) { console.error('Transfer failed.', err); loadData(); }
+    } catch (err) { console.error('Transfer failed.', err); reportStashConflict(err); loadData(); }
   };
 
   // --- HANDLER: Transfer Character -> Party ---
@@ -846,24 +836,16 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
       });
       if (!taken) return;
 
-      // Add to Party DB
-      // Stack if Name AND Description match
-      const existingPartyItem = inventory.find(i => !i.stored_in &&
-        getItemStackKey(i.name, i.description) === getItemStackKey(safeCharItemName, charItem.description)
-      );
-
-      if (existingPartyItem) {
-        await supabase.from('party_inventory').update({ quantity: existingPartyItem.quantity + 1 }).eq('id', existingPartyItem.id);
-      } else {
-        const details = allItemsByName.get(normalizeName(safeCharItemName));
-        await supabase.from('party_inventory').insert([{
-          party_id: partyId,
+      // Into the stash, onto the matching pile (same name and description) as it is now.
+      const details = allItemsByName.get(normalizeName(safeCharItemName));
+      await changePartyStash(partyId, [{
+        add: {
           name: safeCharItemName,
           quantity: 1,
           category: charItem.category || details?.category || 'LOOT',
-          description: charItem.description || details?.effect || ''
-        }]);
-      }
+          description: charItem.description || details?.effect || '',
+        },
+      }]);
 
       await supabase.from('party_inventory_log').insert([{ party_id: partyId, item_name: safeCharItemName, quantity: 1, from_type: 'character', from_id: character.id, to_type: 'party', to_id: partyId }]);
 
@@ -889,15 +871,9 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
       if (!paid) return;
 
       const targetName = type.charAt(0).toUpperCase() + type.slice(1);
-      const existing = inventory.find(i => normalizeName(i.name) === normalizeName(targetName));
-
-      if (existing) {
-        await supabase.from('party_inventory').update({ quantity: existing.quantity + amount }).eq('id', existing.id);
-      } else {
-        await supabase.from('party_inventory').insert([{
-          party_id: partyId, name: targetName, quantity: amount, category: 'CURRENCY', description: `${targetName} coins`
-        }]);
-      }
+      await changePartyStash(partyId, [{
+        add: { name: targetName, quantity: amount, category: 'CURRENCY', description: `${targetName} coins`, stackByName: true },
+      }]);
 
       await supabase.from('party_inventory_log').insert([{
         party_id: partyId, item_name: targetName, quantity: amount,
@@ -921,36 +897,21 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
       else totalInGold += i.quantity / 100;
     });
 
+    const finalGold = Math.floor(totalInGold);
+    const remainingSilver = Math.floor((totalInGold - finalGold) * 10);
+    const remainingCopper = Math.round((totalInGold - finalGold - (remainingSilver / 10)) * 100);
+
     try {
-      // 1. Delete all currency items
-      const idsToDelete = currencyItems.map(i => i.id);
-      await supabase.from('party_inventory').delete().in('id', idsToDelete);
-
-      // 2. Add as Gold (rounded)
-      const finalGold = Math.floor(totalInGold);
-      const remainingSilver = Math.floor((totalInGold - finalGold) * 10);
-      const remainingCopper = Math.round((totalInGold - finalGold - (remainingSilver / 10)) * 100);
-
-      if (finalGold > 0) {
-        const existingGold = inventory.find(i => normalizeName(i.name) === 'gold');
-        if (existingGold && !idsToDelete.includes(existingGold.id)) {
-          await supabase.from('party_inventory').update({ quantity: existingGold.quantity + finalGold }).eq('id', existingGold.id);
-        } else {
-          await supabase.from('party_inventory').insert([{ party_id: partyId, name: 'Gold', quantity: finalGold, category: 'CURRENCY', description: 'Gold coins' }]);
-        }
+      // The coins counted here are taken and their worth comes back as gold (leftovers as silver and copper), all
+      // together. If someone changed a pile of coins meanwhile, nothing happens and the stash is shown again.
+      const exchange: StashChange[] = currencyItems.map((item) => ({ take: { id: item.id, quantity: item.quantity } }));
+      const coins: Array<[string, number]> = [['Gold', finalGold], ['Silver', remainingSilver], ['Copper', remainingCopper]];
+      for (const [coin, amount] of coins) {
+        if (amount > 0) exchange.push({ add: { name: coin, quantity: amount, category: 'CURRENCY', description: `${coin} coins`, stackByName: true } });
       }
-
-      // We could add remaining silver/copper back, but the user said "all coins are converted to gold"
-      // Let's keep the leftovers as silver/copper so no value is lost.
-      if (remainingSilver > 0) {
-        await supabase.from('party_inventory').insert([{ party_id: partyId, name: 'Silver', quantity: remainingSilver, category: 'CURRENCY', description: 'Silver coins' }]);
-      }
-      if (remainingCopper > 0) {
-        await supabase.from('party_inventory').insert([{ party_id: partyId, name: 'Copper', quantity: remainingCopper, category: 'CURRENCY', description: 'Copper coins' }]);
-      }
-
+      await changePartyStash(partyId, exchange);
       await loadData();
-    } catch (err) { console.error('Consolidation failed.', err); }
+    } catch (err) { console.error('Consolidation failed.', err); reportStashConflict(err); loadData(); }
   };
 
   return (

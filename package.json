@@ -23,6 +23,7 @@
     "test:recovery": "node scripts/recovery-smoke.mjs",
     "test:realtime": "node scripts/realtime-smoke.mjs",
     "test:concurrency": "node scripts/concurrency-smoke.mjs",
+    "test:stash": "node scripts/stash-smoke.mjs",
     "test:security": "node scripts/security-smoke.mjs",
     "test:user-admin": "node scripts/user-admin-smoke.mjs",
     "test:game-data-usage": "node scripts/game-data-usage-smoke.mjs",

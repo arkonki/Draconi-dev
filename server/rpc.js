@@ -3,6 +3,7 @@ import { campaignsTouchedBy, lockCampaigns, lockCampaignsTouchedBy } from './cam
 import { assertCanCreateCampaign, loadCampaignAccess } from './campaignRoles.js';
 import { invalidateAccessContextCache } from './data.js';
 import { HttpError } from './http.js';
+import { changePartyStash } from './partyStash.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -693,6 +694,11 @@ export async function executeRpc(user, name, args = {}) {
         ],
       );
       return null;
+    }
+
+    if (name === 'change_party_stash') {
+      const partyId = requireUuid(args.p_party_id, 'p_party_id');
+      return changePartyStash(client, await loadCampaignAccess(client, user, partyId), partyId, args.p_changes);
     }
 
     throw new HttpError(404, `Unknown RPC: ${name}`);
