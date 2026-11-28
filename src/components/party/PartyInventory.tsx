@@ -8,6 +8,7 @@ import { Link } from 'react-router-dom';
 import { enhanceLootItem, fetchAiSettings } from '../../lib/api/ai';
 import { Button } from '../shared/Button';
 import { Character, InventoryItem as CharacterInventoryItem } from '../../types/character';
+import { changeCharacterEquipment } from '../../lib/api/characters';
 import { GameItem, fetchItems, createGameItem } from '../../lib/api/items';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
@@ -721,8 +722,6 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
     setTransferQuantities({});
 
     try {
-      const updatedMoney = { ...(character.equipment?.money || { gold: 0, silver: 0, copper: 0 }) };
-      const updatedCharacterInventory = [...(character.equipment?.inventory || [])];
       const rowsToUpdate: Array<{ id: string; quantity: number }> = [];
       const idsToDelete: string[] = [];
       const logs: Array<{
@@ -744,31 +743,6 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
           idsToDelete.push(partyItem.id);
         }
 
-        // 2. Add to Character Inv or Money
-        if (isCurrencyItem(partyItem.name)) {
-          const key = getCurrencyKey(partyItem.name);
-          updatedMoney[key] = (updatedMoney[key] || 0) + qty;
-        } else {
-          const existingIdx = updatedCharacterInventory.findIndex(i => getItemStackKey(i.name, i.description) === getItemStackKey(safeItemName, partyItem.description));
-          const baseDetails = allItemsByName.get(normalizeName(safeItemName));
-
-          if (existingIdx >= 0) {
-            updatedCharacterInventory[existingIdx] = {
-              ...updatedCharacterInventory[existingIdx],
-              quantity: (updatedCharacterInventory[existingIdx].quantity || 1) + qty
-            };
-          } else {
-            updatedCharacterInventory.push({
-              id: generateId(),
-              name: safeItemName,
-              quantity: qty,
-              category: partyItem.category || baseDetails?.category || 'LOOT',
-              description: partyItem.description || baseDetails?.effect || '',
-              ...(baseDetails?.id ? { definitionId: baseDetails.id } : {}),
-            });
-          }
-        }
-
         logs.push({
           party_id: partyId,
           item_name: safeItemName,
@@ -787,16 +761,39 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
         await supabase.from('party_inventory').delete().in('id', idsToDelete);
       }
 
-      await supabase
-        .from('characters')
-        .update({
-          equipment: {
-            ...character.equipment,
-            money: updatedMoney,
-            inventory: updatedCharacterInventory
+      // The character's side is built on the equipment the server has now, so a purchase or a dropped item
+      // made on the character sheet a moment ago is not lost.
+      await changeCharacterEquipment(character.id, (equipment) => {
+        const money = { ...equipment.money };
+        const inventory = [...(equipment.inventory || [])];
+        for (const { partyItem, qty } of itemsToTransfer) {
+          const safeItemName = coerceItemName(partyItem.name);
+          if (isCurrencyItem(partyItem.name)) {
+            const key = getCurrencyKey(partyItem.name);
+            money[key] = (money[key] || 0) + qty;
+          } else {
+            const existingIdx = inventory.findIndex(i => getItemStackKey(i.name, i.description) === getItemStackKey(safeItemName, partyItem.description));
+            const baseDetails = allItemsByName.get(normalizeName(safeItemName));
+
+            if (existingIdx >= 0) {
+              inventory[existingIdx] = {
+                ...inventory[existingIdx],
+                quantity: (inventory[existingIdx].quantity || 1) + qty
+              };
+            } else {
+              inventory.push({
+                id: generateId(),
+                name: safeItemName,
+                quantity: qty,
+                category: partyItem.category || baseDetails?.category || 'LOOT',
+                description: partyItem.description || baseDetails?.effect || '',
+                ...(baseDetails?.id ? { definitionId: baseDetails.id } : {}),
+              });
+            }
           }
-        })
-        .eq('id', character.id);
+        }
+        return { ...equipment, money, inventory };
+      });
 
       if (logs.length > 0) {
         const { error: logError } = await supabase.from('party_inventory_log').insert(logs);
@@ -821,30 +818,33 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
     const safeCharItemName = coerceItemName(charItem.name);
 
     try {
-      const currentInv = [...(character.equipment?.inventory || [])];
-      // FIX: Match by ID to ensure we remove the EXACT item the user clicked
-      const idx = currentInv.findIndex(i => i.id === charItem.id);
+      // Taken out of the inventory the character has now; if it is already gone, nothing goes to the party.
+      const taken = await changeCharacterEquipment(character.id, (equipment) => {
+        const currentInv = [...(equipment.inventory || [])];
+        // FIX: Match by ID to ensure we remove the EXACT item the user clicked
+        const idx = currentInv.findIndex(i => i.id === charItem.id);
 
-      if (idx === -1) {
-        // Fallback to name if ID missing (legacy data)
-        const nameIdx = currentInv.findIndex(i => normalizeName(i.name) === normalizeName(safeCharItemName));
-        if (nameIdx === -1) return;
-        if ((currentInv[nameIdx].quantity || 1) > 1) {
-          currentInv[nameIdx].quantity = (currentInv[nameIdx].quantity || 1) - 1;
+        if (idx === -1) {
+          // Fallback to name if ID missing (legacy data)
+          const nameIdx = currentInv.findIndex(i => normalizeName(i.name) === normalizeName(safeCharItemName));
+          if (nameIdx === -1) return null;
+          if ((currentInv[nameIdx].quantity || 1) > 1) {
+            currentInv[nameIdx] = { ...currentInv[nameIdx], quantity: (currentInv[nameIdx].quantity || 1) - 1 };
+          } else {
+            currentInv.splice(nameIdx, 1);
+          }
         } else {
-          currentInv.splice(nameIdx, 1);
+          // Standard ID-based removal
+          if ((currentInv[idx].quantity || 1) > 1) {
+            currentInv[idx] = { ...currentInv[idx], quantity: (currentInv[idx].quantity || 1) - 1 };
+          } else {
+            currentInv.splice(idx, 1);
+          }
         }
-      } else {
-        // Standard ID-based removal
-        if ((currentInv[idx].quantity || 1) > 1) {
-          currentInv[idx].quantity = (currentInv[idx].quantity || 1) - 1;
-        } else {
-          currentInv.splice(idx, 1);
-        }
-      }
 
-      // Update Character DB
-      await supabase.from('characters').update({ equipment: { ...character.equipment, inventory: currentInv } }).eq('id', character.id);
+        return { ...equipment, inventory: currentInv };
+      });
+      if (!taken) return;
 
       // Add to Party DB
       // Stack if Name AND Description match
@@ -879,10 +879,14 @@ export function PartyInventory({ partyId, members, isDM }: PartyInventoryProps) 
     if (!character || (character.equipment?.money?.[type] || 0) < amount) return;
 
     try {
-      const money = { ...(character.equipment?.money || { gold: 0, silver: 0, copper: 0 }) };
-      money[type] -= amount;
-
-      await supabase.from('characters').update({ equipment: { ...character.equipment, money } }).eq('id', character.id);
+      // Spent from the purse the character has now; if the coins are no longer there, nothing goes to the party.
+      const paid = await changeCharacterEquipment(character.id, (equipment) => {
+        const money = { ...equipment.money };
+        if ((money[type] || 0) < amount) return null;
+        money[type] -= amount;
+        return { ...equipment, money };
+      });
+      if (!paid) return;
 
       const targetName = type.charAt(0).toUpperCase() + type.slice(1);
       const existing = inventory.find(i => normalizeName(i.name) === normalizeName(targetName));

@@ -200,6 +200,39 @@ describe('characterSheetStore', () => {
       expect(useCharacterSheetStore.getState().character).toEqual(second);
     });
 
+    it('keeps an item the GM gave while the player changed their money', async () => {
+      const rope = { id: 'rope', name: 'Rope', quantity: 1 };
+      const torch = { id: 'torch', name: 'Torch', quantity: 1 };
+      const equipment = { inventory: [rope], equipped: { weapons: [] }, money: { gold: 1, silver: 0, copper: 0 } };
+      useCharacterSheetStore.setState({ character: { ...loaded, equipment } as unknown as Character });
+      const newer = { ...loaded, equipment: { ...equipment, inventory: [rope, torch] }, updated_at: '2026-03-01T10:03:00.000Z' };
+      mocks.updateCharacter
+        .mockRejectedValueOnce(new mocks.StaleCharacterError('stale'))
+        .mockImplementationOnce(async (_id, updates) => ({ ...newer, ...updates, updated_at: '2026-03-01T10:05:00.000Z' }));
+      mocks.fetchCharacterById.mockResolvedValue(newer);
+
+      await useCharacterSheetStore.getState().updateMoney({ gold: 0, silver: 8, copper: 0 });
+
+      expect(mocks.updateCharacter).toHaveBeenLastCalledWith('character-1', {
+        equipment: { inventory: [rope, torch], equipped: { weapons: [] }, money: { gold: 0, silver: 8, copper: 0 } },
+      }, { ifUnchangedSince: '2026-03-01T10:03:00.000Z' });
+      expect(useCharacterSheetStore.getState().saveError).toBeNull();
+    });
+
+    it('never saves without saying which version it was built on, however often others save', async () => {
+      let version = 0;
+      mocks.updateCharacter.mockRejectedValue(new mocks.StaleCharacterError('stale'));
+      mocks.fetchCharacterById.mockImplementation(async () => {
+        version += 1;
+        return { ...loaded, current_hp: 10 - version, updated_at: `2026-03-01T10:0${version}:00.000Z` };
+      });
+
+      await expect(useCharacterSheetStore.getState().updateNotes('new notes')).rejects.toThrow('changed somewhere else');
+
+      expect(mocks.updateCharacter.mock.calls.every(([, , options]) => typeof options.ifUnchangedSince === 'string')).toBe(true);
+      expect(useCharacterSheetStore.getState().character?.notes).toBe('old notes');
+    });
+
     it('lets the next save through after one fails', async () => {
       mocks.updateCharacter.mockRejectedValueOnce(new Error('Network request failed')).mockResolvedValueOnce({ ...loaded, notes: 'second' });
 

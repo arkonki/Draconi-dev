@@ -369,7 +369,9 @@ export function InventoryModal({ onClose }: { onClose: () => void }) {
 
     if (!character) return <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50"><LoadingSpinner /></div>;
 
-    const handleUpdateEquipment = (newEquipment: Character['equipment']) => updateCharacterData({ ...character, equipment: newEquipment });
+    // Only the equipment is saved: sending the whole character would claim every other field as changed too,
+    // and a purchase made while the GM changes hit points would be refused or would put the old ones back.
+    const handleUpdateEquipment = (newEquipment: Character['equipment']) => updateCharacterData({ equipment: newEquipment });
 
     // [Actions]
     const handleAddRations = (amount: number) => {

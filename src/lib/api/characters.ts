@@ -1,7 +1,7 @@
 // src/lib/api/characters.ts
 
 import { supabase } from '../supabase';
-import { AgeCategory, Character } from '../../types/character';
+import { AgeCategory, Character, Equipment } from '../../types/character';
 
 // Select all columns, plus join party_members to find the party_id if the direct column is empty
 const CHARACTER_SELECT_QUERY = `
@@ -254,6 +254,39 @@ export async function updateCharacter(
   }
 
   return mapCharacterData(data);
+}
+
+const EQUIPMENT_CHANGE_ATTEMPTS = 10;
+
+/**
+ * Changes a character's equipment from what the server has right now, not from a copy someone loaded earlier.
+ * `change` gets the current equipment and returns the new one, or null to give up (the item is no longer there,
+ * there is not enough money). If someone saves the character in between, it is read again and `change` runs on
+ * the newer equipment, so neither person's change is lost. Returns null when `change` gave up.
+ */
+export async function changeCharacterEquipment(
+  characterId: string,
+  change: (equipment: Equipment) => Equipment | null,
+): Promise<Character | null> {
+  for (let attempt = 1; attempt <= EQUIPMENT_CHANGE_ATTEMPTS; attempt += 1) {
+    const current = await fetchCharacterById(characterId, '');
+    if (!current) throw new Error('Character not found or permission denied');
+    // Older characters can lack a part; it starts empty instead of failing.
+    const equipment: Equipment = {
+      ...current.equipment,
+      inventory: current.equipment?.inventory ?? [],
+      equipped: current.equipment?.equipped ?? { weapons: [] },
+      money: current.equipment?.money ?? { gold: 0, silver: 0, copper: 0 },
+    };
+    const next = change(structuredClone(equipment));
+    if (!next) return null;
+    try {
+      return await updateCharacter(characterId, { equipment: next }, { ifUnchangedSince: current.updated_at });
+    } catch (error) {
+      if (!(error instanceof StaleCharacterError)) throw error;
+    }
+  }
+  throw new StaleCharacterError('This character is being changed by someone else right now. Try again in a moment.');
 }
 
 export async function deleteCharacters(characterIds: string[]): Promise<void> {

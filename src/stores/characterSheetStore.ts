@@ -1,6 +1,7 @@
 // src/stores/characterSheetStore.ts
 
 import { create } from 'zustand';
+import { rebaseUpdates } from '../lib/mergeChanges';
 import { Character, InventoryItem, EquippedItems, AttributeName, CharacterSpells, GameItem, Ability, Equipment } from '../types/character';
 import { Spell, MagicSchool } from '../types/magic';
 import { updateCharacter, fetchCharacterById, StaleCharacterError } from '../lib/api/characters';
@@ -27,50 +28,37 @@ const currentEquipment = (character: Character | null | undefined): Equipment =>
 // its predecessor returned, so quick edits in a row are never mistaken for someone else's change.
 let saveQueue: Promise<void> = Promise.resolve();
 
-// Whether two field values hold the same data, whatever order their keys are in.
-const sameValue = (left: unknown, right: unknown): boolean => {
-  if (left === right) return true;
-  if ((left ?? null) === null && (right ?? null) === null) return true;
-  if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null) return false;
-  if (Array.isArray(left) !== Array.isArray(right)) return false;
-  if (Array.isArray(left) && Array.isArray(right)) {
-    return left.length === right.length && left.every((entry, index) => sameValue(entry, right[index]));
-  }
-  const leftRecord = left as Record<string, unknown>;
-  const rightRecord = right as Record<string, unknown>;
-  const keys = new Set([...Object.keys(leftRecord), ...Object.keys(rightRecord)]);
-  return [...keys].every((key) => sameValue(leftRecord[key], rightRecord[key]));
-};
-
-const STALE_SAVE_ATTEMPTS = 3;
+const STALE_SAVE_ATTEMPTS = 5;
 
 /**
  * Saves fields of a character without overwriting what someone else did in the meantime. The save says which
- * version of the character this sheet has; if the server has a newer one, the sheet loads it and looks at the
- * fields being saved. Untouched by the other person (they changed hit points, this saves notes): the save is simply
- * sent again. Changed by them too: nothing is saved, and the caller gets the newer character and a
- * StaleCharacterError, so the player sees the other change instead of erasing it.
+ * version of the character this sheet has; if the server has a newer one, the sheet loads it and merges: changes
+ * to different parts are combined (they changed hit points and this saves notes; the GM gave a torch while the
+ * player dropped a rope; one changed gold and the other the inventory). Only when both changed the same thing is
+ * nothing saved: the caller gets the newer character and a StaleCharacterError, so the player sees the other
+ * change instead of erasing it. Every attempt carries the version it was built on, so no attempt overwrites.
  */
 async function saveWithoutOverwriting(
   loaded: Character,
   updates: Partial<Character>,
 ): Promise<{ saved: Character | null; newer: Character | null }> {
   let base = loaded;
-  for (let attempt = 1; ; attempt += 1) {
+  let pending = updates;
+  for (let attempt = 1; attempt <= STALE_SAVE_ATTEMPTS; attempt += 1) {
     try {
-      // The last attempt saves regardless: the fields were just checked, and a busy fight must not block a save forever.
-      const guarded = attempt < STALE_SAVE_ATTEMPTS;
-      return { saved: await updateCharacter(base.id!, updates, { ifUnchangedSince: guarded ? base.updated_at : null }), newer: null };
+      return { saved: await updateCharacter(base.id!, pending, { ifUnchangedSince: base.updated_at }), newer: null };
     } catch (error) {
       if (!(error instanceof StaleCharacterError)) throw error;
       const fresh = await fetchCharacterById(base.id!, base.user_id);
       if (!fresh) throw error;
-      const record = (character: Character) => character as unknown as Record<string, unknown>;
-      const untouched = Object.keys(updates).every((key) => sameValue(record(fresh)[key], record(base)[key]));
-      if (!untouched) return { saved: null, newer: fresh };
+      const rebased = rebaseUpdates(base, pending, fresh);
+      if (!rebased) return { saved: null, newer: fresh };
       base = fresh;
+      pending = rebased;
     }
   }
+  // Someone kept saving faster than this could catch up; show their version rather than save over it.
+  return { saved: null, newer: await fetchCharacterById(base.id!, base.user_id) ?? base };
 }
 
 interface PartySummary {
