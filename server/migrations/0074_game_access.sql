@@ -12,6 +12,8 @@ CREATE TABLE game_access (
 CREATE TABLE game_codes (
   code_hash text PRIMARY KEY,
   user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  -- The session the person is signed in with here. Signing out ends an open attempt as well.
+  session_hash text NOT NULL REFERENCES app_sessions(token_hash) ON DELETE CASCADE,
   -- The character the person takes along, if any. When it is deleted, the code goes with it.
   character_id uuid REFERENCES characters(id) ON DELETE CASCADE,
   challenge text NOT NULL,
@@ -20,12 +22,11 @@ CREATE TABLE game_codes (
 CREATE INDEX game_codes_user_idx ON game_codes(user_id);
 CREATE INDEX game_codes_expiry_idx ON game_codes(expires_at);
 
--- One for every sign-in in the game. The game's server shows it to ask whether the person may still play. Only the
--- hash is kept, and when the permission is taken away, the passes go with it.
+-- The game's server shows a pass to ask whether the person may still play. Only its hash is kept. It goes with the
+-- session here it was made for, and with the permission: signing out here or losing the access closes the game too.
 CREATE TABLE game_passes (
-  pass_hash text PRIMARY KEY,
+  session_hash text PRIMARY KEY REFERENCES app_sessions(token_hash) ON DELETE CASCADE,
   user_id uuid NOT NULL REFERENCES game_access(user_id) ON DELETE CASCADE,
-  expires_at timestamptz NOT NULL
+  pass_hash text NOT NULL UNIQUE
 );
 CREATE INDEX game_passes_user_idx ON game_passes(user_id);
-CREATE INDEX game_passes_expiry_idx ON game_passes(expires_at);

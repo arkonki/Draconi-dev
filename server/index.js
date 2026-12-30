@@ -14,6 +14,8 @@ import { isApiPath, serveFrontend } from './static.js';
 import { assertRegionAccess } from './regionGuard.js';
 import { beginApplicationRequest, endApplicationRequest, maintenanceStatus } from './recovery.js';
 import { attachRealtimeServer } from './realtime.js';
+import { gameOrigin } from './gameLogin.js';
+import { gameProxy, serveGame } from './gameProxy.js';
 import { handleHelperApiRequest } from './helper/api.js';
 import { handleOAuthRequest, authenticateOAuthAccessToken } from './oauth.js';
 import { createMcpHttpHandler } from './mcp/http.js';
@@ -29,7 +31,11 @@ const handleMcpHttpRequest = createMcpHttpHandler({
   verifyAccessToken: (token) => authenticateOAuthAccessToken(token, true),
 });
 
+const game = gameProxy(gameOrigin());
+
 const server = http.createServer(async (request, response) => {
+  // The digital game has its own program; its large files are no part of this app's figures or maintenance.
+  if (serveGame(request, response, game)) return;
   const pathname = routePath(request);
   const suppliedRequestId = String(request.headers['x-request-id'] || '');
   request.requestId = /^[0-9a-f-]{36}$/i.test(suppliedRequestId) ? suppliedRequestId : randomUUID();

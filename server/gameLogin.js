@@ -2,7 +2,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { audit, requireAdmin } from './adminUsers.js';
 import { pool, withTransaction } from './db.js';
 import { characterForGame } from './gameCharacter.js';
-import { clientAddress, HttpError } from './http.js';
+import { hashToken } from './auth.js';
+import { clientAddress, getBearerToken, HttpError } from './http.js';
 import { assertDataRateAllowed } from './requestRateLimit.js';
 
 // The narrow door for Misty Vale, the digital game: it learns who somebody is, and the rules of a character when the
@@ -11,8 +12,6 @@ import { assertDataRateAllowed } from './requestRateLimit.js';
 // tied to the attempt it was made for (PKCE), so it is of no use to anyone who only sees the address.
 
 const CODE_SECONDS = 60;
-// A little longer than a sign-in in the game lasts (14 days), so that the game's own session always ends first.
-const PASS_DAYS = 15;
 const IDENTITY_REQUESTS_PER_MINUTE = 300;
 const PASS_REQUESTS_PER_MINUTE = 600;
 const RETURN_PATH = '/draconi/tagasi';
@@ -74,7 +73,7 @@ export async function gameCharacters(user, origin = ORIGIN) {
   };
 }
 
-export async function createGameCode(user, { state, challenge, consent, character = null } = {}, origin = ORIGIN) {
+export async function createGameCode(request, user, { state, challenge, consent, character = null } = {}, origin = ORIGIN) {
   requireGame(origin);
   if (!STATE.test(state ?? '') || !SHA256_BASE64URL.test(challenge ?? '')) {
     throw new HttpError(400, 'This sign-in link is not complete. Start again from the game.', 'INVALID_GAME_LINK');
@@ -97,9 +96,9 @@ export async function createGameCode(user, { state, challenge, consent, characte
     // One open attempt at a time: a new code replaces the one before it.
     await client.query('DELETE FROM game_codes WHERE user_id = $1', [user.id]);
     await client.query(
-      `INSERT INTO game_codes (code_hash, user_id, challenge, character_id, expires_at)
-       VALUES ($1, $2, $3, $4, now() + ($5::integer * interval '1 second'))`,
-      [sha256(code), user.id, challenge, character, CODE_SECONDS],
+      `INSERT INTO game_codes (code_hash, user_id, session_hash, challenge, character_id, expires_at)
+       VALUES ($1, $2, $3, $4, $5, now() + ($6::integer * interval '1 second'))`,
+      [sha256(code), user.id, hashToken(getBearerToken(request)), challenge, character, CODE_SECONDS],
     );
   });
   return { redirect: `${origin}${RETURN_PATH}?${new URLSearchParams({ code, state })}` };
@@ -112,7 +111,7 @@ export async function redeemGameCode(request, { code, verifier } = {}, origin = 
   const refused = new HttpError(400, 'The code is not valid.', 'INVALID_CODE');
   if (!SHA256_BASE64URL.test(code ?? '') || !VERIFIER.test(verifier ?? '')) throw refused;
   const { rows: [spent] } = await pool.query(
-    'DELETE FROM game_codes WHERE code_hash = $1 RETURNING user_id, challenge, character_id, expires_at > now() AS fresh',
+    'DELETE FROM game_codes WHERE code_hash = $1 RETURNING user_id, session_hash, challenge, character_id, expires_at > now() AS fresh',
     [sha256(code)],
   );
   if (!spent?.fresh || spent.challenge !== sha256(verifier, 'base64url')) throw refused;
@@ -124,32 +123,36 @@ export async function redeemGameCode(request, { code, verifier } = {}, origin = 
   );
   if (!person) throw refused;
   const identity = { id: person.id, username: person.username || 'Adventurer' };
-  if (!spent.character_id) return { ...identity, pass: await createPass(person.id) };
+  if (!spent.character_id) return { ...identity, pass: await createPass(person.id, spent.session_hash) };
   // As it stands now. It may have been given away or changed since the code was made.
   const { rows: [row] } = await pool.query(`${CHARACTERS} AND c.id = $2`, [spent.user_id, spent.character_id]);
   const { character } = row ? characterForGame(row) : { character: null };
   if (!character) throw refused;
-  return { ...identity, pass: await createPass(person.id), character };
+  return { ...identity, pass: await createPass(person.id, spent.session_hash), character };
 }
 
-/** What the game's server shows when it asks again. It opens nothing here: it only answers yes or no. */
-async function createPass(userId) {
+/**
+ * What the game's server shows when it asks again. It opens nothing here: it only answers yes or no. It belongs to
+ * the session the person signed in with, one to a session, and goes with it: whoever signs out here is out there too.
+ */
+async function createPass(userId, sessionHash) {
   const pass = randomBytes(32).toString('base64url');
   await pool.query(
-    `INSERT INTO game_passes (pass_hash, user_id, expires_at) VALUES ($1, $2, now() + ($3::integer * interval '1 day'))`,
-    [sha256(pass), userId, PASS_DAYS],
+    `INSERT INTO game_passes (session_hash, user_id, pass_hash) VALUES ($1, $2, $3)
+     ON CONFLICT (session_hash) DO UPDATE SET pass_hash = EXCLUDED.pass_hash`,
+    [sessionHash, userId, sha256(pass)],
   );
   return pass;
 }
 
-/** Called by the game's server while somebody plays: may they still? Taking the access away deletes their passes. */
+/** Called by the game's server while somebody plays: may they still? Signing out or losing the access deletes the pass. */
 export async function checkGamePass(request, { pass } = {}, origin = ORIGIN) {
   requireGame(origin);
   assertDataRateAllowed({ id: `game-pass:${clientAddress(request)}` }, Date.now(), PASS_REQUESTS_PER_MINUTE);
   if (!SHA256_BASE64URL.test(pass ?? '')) throw new HttpError(400, 'The pass is not valid.', 'INVALID_PASS');
   const { rows } = await pool.query(
-    `SELECT 1 FROM game_passes p JOIN users u ON u.id = p.user_id
-     WHERE p.pass_hash = $1 AND p.expires_at > now() AND u.is_active = true AND u.is_email_verified IS NOT FALSE`,
+    `SELECT 1 FROM game_passes p JOIN app_sessions s ON s.token_hash = p.session_hash JOIN users u ON u.id = p.user_id
+     WHERE p.pass_hash = $1 AND s.expires_at > now() AND u.is_active = true AND u.is_email_verified IS NOT FALSE`,
     [sha256(pass)],
   );
   return { allowed: rows.length > 0 };

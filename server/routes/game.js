@@ -8,7 +8,7 @@ const SMALL = 4_096;
 export const gameRoutes = [
   ['GET', '/api/game/status', signedIn((user) => gameStatus(user))],
   ['GET', '/api/game/characters', signedIn((user) => gameCharacters(user))],
-  ['POST', '/api/game/code', signedIn(async (user, { request }) => createGameCode(user, await readJson(request, SMALL)))],
+  ['POST', '/api/game/code', signedIn(async (user, { request }) => createGameCode(request, user, await readJson(request, SMALL)))],
   // Called by the game's own server, which has no session here: the one-time code is the proof.
   ['POST', '/api/game/identity', async ({ request, response }) => {
     sendJson(response, 200, await redeemGameCode(request, await readJson(request, SMALL)));

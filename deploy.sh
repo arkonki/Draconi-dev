@@ -180,6 +180,11 @@ EOF
   readonly API_PROXY_HOST="${ELKDATA_APP_IP}"
   export PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://draconi.ee}"
   export AUTH_MODE="${AUTH_MODE:-oauth}"
+  # The digital game runs beside this app as a program of its own; the API hands its folder over to it.
+  if [[ "${PUBLIC_BASE_URL}" == "https://draconi.ee" ]]; then
+    export GAME_ORIGIN="${GAME_ORIGIN-https://draconi.ee/mistyvale}"
+    export GAME_UPSTREAM="${GAME_UPSTREAM-http://${API_PROXY_HOST}:3700}"
+  fi
   export MCP_INTERNAL_API_BASE_URL="${MCP_INTERNAL_API_BASE_URL:-http://${API_PROXY_HOST}:${PORT}}"
 
   [[ "${STORAGE_ROOT}" != "${BACKUP_ROOT}" ]] || fail "STORAGE_ROOT and BACKUP_ROOT must be different"

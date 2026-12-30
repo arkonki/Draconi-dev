@@ -170,19 +170,6 @@ async function performCleanup(reason, failIfLocked) {
       WHERE codes.code_hash = candidates.code_hash
     `, config.expiredSessionRetentionHours);
 
-    const gamePasses = await deleteInBatches(client, `
-      WITH candidates AS (
-        SELECT pass_hash
-        FROM game_passes
-        WHERE expires_at < now() - ($1::integer * interval '1 hour')
-        ORDER BY expires_at
-        LIMIT $2
-      )
-      DELETE FROM game_passes AS passes
-      USING candidates
-      WHERE passes.pass_hash = candidates.pass_hash
-    `, config.expiredSessionRetentionHours);
-
     return {
       reason,
       deletedSessions: sessions.deleted,
@@ -192,7 +179,6 @@ async function performCleanup(reason, failIfLocked) {
       deletedOAuthAccessTokens: oauthAccessTokens.deleted,
       deletedOAuthRefreshTokens: oauthRefreshTokens.deleted,
       deletedGameCodes: gameCodes.deleted,
-      deletedGamePasses: gamePasses.deleted,
       sessionBatches: sessions.batches,
       changeEventBatches: changeEvents.batches,
       backlogRemaining: sessions.reachedLimit
@@ -201,8 +187,7 @@ async function performCleanup(reason, failIfLocked) {
         || oauthAuthorizationCodes.reachedLimit
         || oauthAccessTokens.reachedLimit
         || oauthRefreshTokens.reachedLimit
-        || gameCodes.reachedLimit
-        || gamePasses.reachedLimit,
+        || gameCodes.reachedLimit,
     };
   } finally {
     if (locked) await client.query('SELECT pg_advisory_unlock(hashtext($1))', [HOUSEKEEPING_LOCK]);

@@ -33,13 +33,13 @@ describe('gameOrigin', () => {
 describe('the door', () => {
   it('stays shut when the game is not connected', async () => {
     await expect(gameStatus({ id: 'x' }, null)).resolves.toEqual({ enabled: false, allowed: false, consented: false, origin: null });
-    await expect(createGameCode({ id: 'x' }, {}, null)).rejects.toMatchObject({ code: 'GAME_OFF' });
+    await expect(createGameCode(request, { id: 'x' }, {}, null)).rejects.toMatchObject({ code: 'GAME_OFF' });
     await expect(redeemGameCode(request, {}, null)).rejects.toMatchObject({ code: 'GAME_OFF' });
   });
 
   it('refuses an incomplete link before it asks the database', async () => {
     for (const body of [{}, { state: 'short', challenge }, { state: 's'.repeat(43) }, { state: 's'.repeat(43), challenge: `${challenge}=` }]) {
-      await expect(createGameCode({ id: 'x' }, body, origin)).rejects.toMatchObject({ code: 'INVALID_GAME_LINK' });
+      await expect(createGameCode(request, { id: 'x' }, body, origin)).rejects.toMatchObject({ code: 'INVALID_GAME_LINK' });
     }
   });
 
