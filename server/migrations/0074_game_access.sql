@@ -19,3 +19,13 @@ CREATE TABLE game_codes (
 );
 CREATE INDEX game_codes_user_idx ON game_codes(user_id);
 CREATE INDEX game_codes_expiry_idx ON game_codes(expires_at);
+
+-- One for every sign-in in the game. The game's server shows it to ask whether the person may still play. Only the
+-- hash is kept, and when the permission is taken away, the passes go with it.
+CREATE TABLE game_passes (
+  pass_hash text PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES game_access(user_id) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX game_passes_user_idx ON game_passes(user_id);
+CREATE INDEX game_passes_expiry_idx ON game_passes(expires_at);

@@ -11,7 +11,10 @@ import { assertDataRateAllowed } from './requestRateLimit.js';
 // tied to the attempt it was made for (PKCE), so it is of no use to anyone who only sees the address.
 
 const CODE_SECONDS = 60;
+// A little longer than a sign-in in the game lasts (14 days), so that the game's own session always ends first.
+const PASS_DAYS = 15;
 const IDENTITY_REQUESTS_PER_MINUTE = 300;
+const PASS_REQUESTS_PER_MINUTE = 600;
 const RETURN_PATH = '/draconi/tagasi';
 const STATE = /^[A-Za-z0-9_-]{20,100}$/;
 const SHA256_BASE64URL = /^[A-Za-z0-9_-]{43}$/;
@@ -24,7 +27,10 @@ const CHARACTERS = `SELECT c.id, c.name, c.kin, c.profession, c.age, c.attribute
 
 const sha256 = (value, encoding = 'hex') => createHash('sha256').update(String(value)).digest(encoding);
 
-/** Where the game lives (GAME_ORIGIN), or null when the connection is off. People are only ever sent back there. */
+/**
+ * Where the game lives (GAME_ORIGIN), or null when the connection is off. People are only ever sent back there.
+ * It may be a folder of this very site, such as https://draconi.example/mistyvale.
+ */
 export function gameOrigin(env = process.env) {
   const raw = env.GAME_ORIGIN?.trim();
   if (!raw) return null;
@@ -35,10 +41,12 @@ export function gameOrigin(env = process.env) {
     url = null;
   }
   const local = url?.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname);
-  if (!url || (url.protocol !== 'https:' && !local) || url.origin !== raw.replace(/\/$/, '')) {
-    throw new Error('GAME_ORIGIN must be an https origin without a path, such as https://game.example.com');
+  const address = raw.replace(/\/$/, '');
+  const folder = url?.pathname.replace(/\/$/, '');
+  if (!url || (url.protocol !== 'https:' && !local) || !/^(\/[a-z0-9-]+)*$/.test(folder) || url.origin + folder !== address) {
+    throw new Error('GAME_ORIGIN must be an https address such as https://game.example.com or https://example.com/game');
   }
-  return url.origin;
+  return address;
 }
 
 const ORIGIN = gameOrigin();
@@ -116,12 +124,35 @@ export async function redeemGameCode(request, { code, verifier } = {}, origin = 
   );
   if (!person) throw refused;
   const identity = { id: person.id, username: person.username || 'Adventurer' };
-  if (!spent.character_id) return identity;
+  if (!spent.character_id) return { ...identity, pass: await createPass(person.id) };
   // As it stands now. It may have been given away or changed since the code was made.
   const { rows: [row] } = await pool.query(`${CHARACTERS} AND c.id = $2`, [spent.user_id, spent.character_id]);
   const { character } = row ? characterForGame(row) : { character: null };
   if (!character) throw refused;
-  return { ...identity, character };
+  return { ...identity, pass: await createPass(person.id), character };
+}
+
+/** What the game's server shows when it asks again. It opens nothing here: it only answers yes or no. */
+async function createPass(userId) {
+  const pass = randomBytes(32).toString('base64url');
+  await pool.query(
+    `INSERT INTO game_passes (pass_hash, user_id, expires_at) VALUES ($1, $2, now() + ($3::integer * interval '1 day'))`,
+    [sha256(pass), userId, PASS_DAYS],
+  );
+  return pass;
+}
+
+/** Called by the game's server while somebody plays: may they still? Taking the access away deletes their passes. */
+export async function checkGamePass(request, { pass } = {}, origin = ORIGIN) {
+  requireGame(origin);
+  assertDataRateAllowed({ id: `game-pass:${clientAddress(request)}` }, Date.now(), PASS_REQUESTS_PER_MINUTE);
+  if (!SHA256_BASE64URL.test(pass ?? '')) throw new HttpError(400, 'The pass is not valid.', 'INVALID_PASS');
+  const { rows } = await pool.query(
+    `SELECT 1 FROM game_passes p JOIN users u ON u.id = p.user_id
+     WHERE p.pass_hash = $1 AND p.expires_at > now() AND u.is_active = true AND u.is_email_verified IS NOT FALSE`,
+    [sha256(pass)],
+  );
+  return { allowed: rows.length > 0 };
 }
 
 export async function setGameAccess(actor, id, { allowed } = {}, origin = ORIGIN) {

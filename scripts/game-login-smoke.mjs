@@ -30,6 +30,7 @@ const attempt = () => {
 };
 const ask = (token, { state, challenge }, extra) => call('POST', '/game/code', { token, body: { state, challenge, ...extra } });
 const redeem = (code, verifier) => call('POST', '/game/identity', { body: { code, verifier } });
+const still = (pass) => call('POST', '/game/access', { body: { pass } });
 const codeOf = (answer) => new URL(answer.body.redirect).searchParams.get('code');
 
 await database.connect();
@@ -62,12 +63,28 @@ try {
   status = (await call('GET', '/game/status', { token: alice.token })).body;
   assert.equal(status.consented, true);
   const target = new URL(first.body.redirect);
-  assert.equal(target.origin, status.origin);
+  assert.equal(target.href.split('?')[0], `${status.origin}/draconi/tagasi`);
   assert.equal(target.searchParams.get('state'), a.state);
   const who = await redeem(codeOf(first), a.verifier);
   assert.equal(who.status, 200);
-  assert.deepEqual(who.body, { id: alice.id, username: `game0${suffix}` });
+  const { pass, ...identity } = who.body;
+  assert.deepEqual(identity, { id: alice.id, username: `game0${suffix}` });
   assert.equal((await redeem(codeOf(first), a.verifier)).status, 400, 'a code works once');
+
+  // The game asks again with its pass, and hears yes or no.
+  assert.deepEqual((await still(pass)).body, { allowed: true });
+  assert.deepEqual((await still(randomBytes(32).toString('base64url'))).body, { allowed: false });
+  assert.equal((await still('x')).status, 400);
+  assert.equal((await database.query('SELECT 1 FROM game_passes WHERE pass_hash = $1', [pass])).rowCount, 0, 'only the hash is kept');
+  for (const [change, undo] of [
+    ['UPDATE users SET is_active = false WHERE id = $1', 'UPDATE users SET is_active = true WHERE id = $1'],
+    ["UPDATE game_passes SET expires_at = now() - interval '1 second' WHERE user_id = $1", "UPDATE game_passes SET expires_at = now() + interval '1 day' WHERE user_id = $1"],
+  ]) {
+    await database.query(change, [alice.id]);
+    assert.deepEqual((await still(pass)).body, { allowed: false });
+    await database.query(undo, [alice.id]);
+    assert.deepEqual((await still(pass)).body, { allowed: true });
+  }
 
   // A character comes along only when it is one's own, still there and complete.
   const attributes = { STR: 15, CON: 14, AGL: 9, INT: 12, WIL: 13, CHA: 10 };
@@ -132,18 +149,28 @@ try {
   code = codeOf(await ask(alice.token, a));
   assert.equal((await access(alice, false)).status, 200);
   assert.equal((await redeem(code, a.verifier)).status, 400, 'access taken away');
+  assert.deepEqual((await still(pass)).body, { allowed: false });
+  // Given back, the old pass stays dead: the person signs in anew.
+  await access(alice, true);
+  assert.deepEqual((await still(pass)).body, { allowed: false });
+  await access(alice, false);
   assert.equal((await ask(alice.token, a)).status, 403);
   assert.equal((await ask(bob.token, a, { consent: true })).status, 403);
 
   const log = await database.query("SELECT action FROM admin_audit_log WHERE target_user_id = $1 AND action LIKE 'user.game%' ORDER BY id", [alice.id]);
-  assert.deepEqual(log.rows.map((row) => row.action), ['user.game_access_grant', 'user.game_access_revoke']);
+  assert.deepEqual(log.rows.map((row) => row.action), ['user.game_access_grant', 'user.game_access_revoke', 'user.game_access_grant', 'user.game_access_revoke']);
   assert.equal((await call('GET', '/admin/users', { token: admin })).body.users.find((u) => u.id === alice.id).game_access, false);
 
   // The tables are not reachable through the general data endpoint, and expired codes are cleaned up.
-  assert.ok((await call('POST', '/data/query', { token: admin, body: { table: 'game_codes', action: 'select' } })).status >= 400);
+  for (const table of ['game_codes', 'game_passes']) {
+    assert.ok((await call('POST', '/data/query', { token: admin, body: { table, action: 'select' } })).status >= 400);
+  }
+  await access(bob, true);
+  await database.query("INSERT INTO game_passes (pass_hash, user_id, expires_at) VALUES ($1, $2, now() - interval '30 days')", [`old-${suffix}`, bob.id]);
   await database.query("INSERT INTO game_codes (code_hash, user_id, challenge, expires_at) VALUES ($1, $2, 'x', now() - interval '30 days')", [`old-${suffix}`, bob.id]);
   await call('POST', '/admin/housekeeping/run', { token: admin, body: {} });
   assert.equal((await database.query('SELECT 1 FROM game_codes WHERE code_hash = $1', [`old-${suffix}`])).rowCount, 0);
+  assert.equal((await database.query('SELECT 1 FROM game_passes WHERE pass_hash = $1', [`old-${suffix}`])).rowCount, 0);
   console.log('Game sign-in: all checks passed');
 } finally {
   await database.query('DELETE FROM users WHERE email = ANY($1::text[])', [emails]);

@@ -1,4 +1,4 @@
-import { createGameCode, gameCharacters, gameStatus, redeemGameCode, setGameAccess } from '../gameLogin.js';
+import { checkGamePass, createGameCode, gameCharacters, gameStatus, redeemGameCode, setGameAccess } from '../gameLogin.js';
 import { readJson, sendJson } from '../http.js';
 import { signedIn } from './router.js';
 
@@ -12,6 +12,9 @@ export const gameRoutes = [
   // Called by the game's own server, which has no session here: the one-time code is the proof.
   ['POST', '/api/game/identity', async ({ request, response }) => {
     sendJson(response, 200, await redeemGameCode(request, await readJson(request, SMALL)));
+  }],
+  ['POST', '/api/game/access', async ({ request, response }) => {
+    sendJson(response, 200, await checkGamePass(request, await readJson(request, SMALL)));
   }],
   ['PUT', /^\/api\/admin\/users\/([^/]+)\/game-access$/, signedIn(async (user, { request, params }) => setGameAccess(user, params[0], await readJson(request, SMALL)))],
 ];
