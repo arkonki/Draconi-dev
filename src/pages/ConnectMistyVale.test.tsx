@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectMistyVale } from './ConnectMistyVale';
-import { createGameCode, fetchGameStatus } from '../lib/api/mistyVale';
+import { createGameCode, fetchGameCharacters, fetchGameStatus } from '../lib/api/mistyVale';
 import { isHandheld } from '../lib/handheld';
 
 vi.mock('../contexts/useAuth', () => ({ useAuth: () => ({ user: { id: 'u1', user_metadata: { username: 'ann' } } }) }));
@@ -12,6 +12,7 @@ vi.mock('../lib/handheld', () => ({ isHandheld: vi.fn() }));
 vi.mock('../lib/api/mistyVale', async (actual) => ({
   ...(await actual<typeof import('../lib/api/mistyVale')>()),
   fetchGameStatus: vi.fn(),
+  fetchGameCharacters: vi.fn(),
   createGameCode: vi.fn(),
 }));
 
@@ -41,7 +42,8 @@ describe('the way into Misty Vale', () => {
     const go = open();
     await waitFor(() => expect(go).toHaveBeenCalledWith(back));
     expect(createGameCode).toHaveBeenCalledTimes(1);
-    expect(createGameCode).toHaveBeenCalledWith({ state: 's', challenge: 'c', consent: false });
+    expect(createGameCode).toHaveBeenCalledWith({ state: 's', challenge: 'c', consent: false, character: null });
+    expect(fetchGameCharacters).not.toHaveBeenCalled();
   });
 
   it('asks the first time', async () => {
@@ -51,7 +53,7 @@ describe('the way into Misty Vale', () => {
     expect(createGameCode).not.toHaveBeenCalled();
     fireEvent.click(button);
     await waitFor(() => expect(go).toHaveBeenCalledWith(back));
-    expect(createGameCode).toHaveBeenCalledWith({ state: 's', challenge: 'c', consent: true });
+    expect(createGameCode).toHaveBeenCalledWith({ state: 's', challenge: 'c', consent: true, character: null });
   });
 
   it('explains missing access and a missing connection', async () => {
@@ -80,5 +82,53 @@ describe('the way into Misty Vale', () => {
     open();
     expect(await screen.findByText('No luck')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
+  describe('with a character', () => {
+    const thora = { id: 'c1', name: 'Thora', kin: 'Dwarf', profession: 'Knight', age: 'Old', problem: null };
+    const morg = { id: 'c2', name: 'Morg', kin: 'Orc', profession: 'Knight', age: 'Adult', problem: 'The game has no Orc yet.' };
+    const link = '/connect/misty-vale?state=s&challenge=c&character=';
+    beforeEach(() => vi.mocked(fetchGameCharacters).mockResolvedValue([thora, morg]));
+
+    it('asks who comes along, also someone who has agreed before', async () => {
+      const go = open(`${link}1`);
+      const take = await screen.findByRole('button', { name: 'Take along to the game' });
+      expect(await screen.findByRole('radio', { name: /Morg/ })).toBeDisabled();
+      expect(screen.getByText('The game has no Orc yet.')).toBeInTheDocument();
+      expect(take).toBeDisabled();
+      fireEvent.click(screen.getByRole('radio', { name: /Thora/ }));
+      fireEvent.click(take);
+      await waitFor(() => expect(go).toHaveBeenCalledWith(back));
+      expect(createGameCode).toHaveBeenCalledExactlyOnceWith({ state: 's', challenge: 'c', consent: false, character: 'c1' });
+    });
+
+    it('has the one of the link ready, but not one that cannot go', async () => {
+      open(`${link}c1`);
+      expect(await screen.findByRole('radio', { name: /Thora/ })).toBeChecked();
+      expect(createGameCode).not.toHaveBeenCalled();
+    });
+
+    it('leaves one that cannot go unpicked, and lets them go on without', async () => {
+      const go = open(`${link}c2`);
+      expect(await screen.findByRole('radio', { name: /Morg/ })).not.toBeChecked();
+      fireEvent.click(screen.getByRole('button', { name: 'Go on without' }));
+      await waitFor(() => expect(go).toHaveBeenCalledWith(back));
+      expect(createGameCode).toHaveBeenCalledWith({ state: 's', challenge: 'c', consent: false, character: null });
+    });
+
+    it('agrees and picks in one go the first time', async () => {
+      vi.mocked(fetchGameStatus).mockResolvedValue({ ...access, consented: false });
+      open(`${link}c1`);
+      expect(await screen.findByText(/will see your username/)).toBeInTheDocument();
+      await screen.findByRole('radio', { name: /Thora/ });
+      fireEvent.click(screen.getByRole('button', { name: 'Take along to the game' }));
+      await waitFor(() => expect(createGameCode).toHaveBeenCalledWith({ state: 's', challenge: 'c', consent: true, character: 'c1' }));
+    });
+
+    it('says so when there are none', async () => {
+      vi.mocked(fetchGameCharacters).mockResolvedValue([]);
+      open(`${link}1`);
+      expect(await screen.findByText(/no characters here yet/)).toBeInTheDocument();
+    });
   });
 });

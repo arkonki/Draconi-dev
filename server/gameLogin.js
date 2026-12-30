@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { audit, requireAdmin } from './adminUsers.js';
 import { pool, withTransaction } from './db.js';
+import { characterForGame } from './gameCharacter.js';
 import { clientAddress, HttpError } from './http.js';
 import { assertDataRateAllowed } from './requestRateLimit.js';
 
-// The narrow door for Misty Vale, the digital game: it learns who somebody is, and nothing else. The browser brings
+// The narrow door for Misty Vale, the digital game: it learns who somebody is, and the rules of a character when the
+// person takes one along (gameCharacter.js), and nothing else. The browser brings
 // the game a one-time code, and the game's server exchanges it here for the person's id and username. The code is
 // tied to the attempt it was made for (PKCE), so it is of no use to anyone who only sees the address.
 
@@ -14,6 +16,11 @@ const RETURN_PATH = '/draconi/tagasi';
 const STATE = /^[A-Za-z0-9_-]{20,100}$/;
 const SHA256_BASE64URL = /^[A-Za-z0-9_-]{43}$/;
 const VERIFIER = /^[A-Za-z0-9_-]{43,128}$/;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+// Only the person's own, whoever is asking: a Game Master sees the others in the campaign, the game does not.
+const CHARACTERS = `SELECT c.id, c.name, c.kin, c.profession, c.age, c.attributes, c.max_hp, c.max_wp, c.skill_levels,
+    c.trained_skills, c.heroic_ability, c.spells, c.prepared_spells, c.equipment, c.weak_spot, c.memento, s.name AS school_name
+  FROM characters c LEFT JOIN magic_schools s ON s.id = c.magic_school WHERE c.user_id = $1`;
 
 const sha256 = (value, encoding = 'hex') => createHash('sha256').update(String(value)).digest(encoding);
 
@@ -48,11 +55,23 @@ export async function gameStatus(user, origin = ORIGIN) {
   return { enabled: true, allowed, consented: Boolean(rows[0]?.consented_at), origin: allowed ? origin : null };
 }
 
-export async function createGameCode(user, { state, challenge, consent } = {}, origin = ORIGIN) {
+/** The person's characters, and for each why it cannot go to the game, or null. */
+export async function gameCharacters(user, origin = ORIGIN) {
+  requireGame(origin);
+  const { rows } = await pool.query(`${CHARACTERS} ORDER BY c.updated_at DESC, c.id LIMIT 200`, [user.id]);
+  return {
+    characters: rows.map((row) => ({
+      id: row.id, name: row.name, kin: row.kin, profession: row.profession, age: row.age, problem: characterForGame(row).problem,
+    })),
+  };
+}
+
+export async function createGameCode(user, { state, challenge, consent, character = null } = {}, origin = ORIGIN) {
   requireGame(origin);
   if (!STATE.test(state ?? '') || !SHA256_BASE64URL.test(challenge ?? '')) {
     throw new HttpError(400, 'This sign-in link is not complete. Start again from the game.', 'INVALID_GAME_LINK');
   }
+  if (character !== null && (typeof character !== 'string' || !UUID.test(character))) throw new HttpError(400, 'Invalid character id', 'INVALID_CHARACTER');
   const code = randomBytes(32).toString('base64url');
   await withTransaction(async (client) => {
     const { rows } = await client.query('SELECT consented_at FROM game_access WHERE user_id = $1 FOR UPDATE', [user.id]);
@@ -61,12 +80,18 @@ export async function createGameCode(user, { state, challenge, consent } = {}, o
       if (consent !== true) throw new HttpError(409, 'Confirm that the game may see your username.', 'GAME_CONSENT_REQUIRED');
       await client.query('UPDATE game_access SET consented_at = now() WHERE user_id = $1', [user.id]);
     }
+    if (character) {
+      const { rows: [row] } = await client.query(`${CHARACTERS} AND c.id = $2`, [user.id, character]);
+      if (!row) throw new HttpError(404, 'This character is not yours or no longer exists.', 'CHARACTER_NOT_FOUND');
+      const { problem } = characterForGame(row);
+      if (problem) throw new HttpError(422, `This character cannot go to the game. ${problem}`, 'CHARACTER_NOT_READY');
+    }
     // One open attempt at a time: a new code replaces the one before it.
     await client.query('DELETE FROM game_codes WHERE user_id = $1', [user.id]);
     await client.query(
-      `INSERT INTO game_codes (code_hash, user_id, challenge, expires_at)
-       VALUES ($1, $2, $3, now() + ($4::integer * interval '1 second'))`,
-      [sha256(code), user.id, challenge, CODE_SECONDS],
+      `INSERT INTO game_codes (code_hash, user_id, challenge, character_id, expires_at)
+       VALUES ($1, $2, $3, $4, now() + ($5::integer * interval '1 second'))`,
+      [sha256(code), user.id, challenge, character, CODE_SECONDS],
     );
   });
   return { redirect: `${origin}${RETURN_PATH}?${new URLSearchParams({ code, state })}` };
@@ -79,7 +104,7 @@ export async function redeemGameCode(request, { code, verifier } = {}, origin = 
   const refused = new HttpError(400, 'The code is not valid.', 'INVALID_CODE');
   if (!SHA256_BASE64URL.test(code ?? '') || !VERIFIER.test(verifier ?? '')) throw refused;
   const { rows: [spent] } = await pool.query(
-    'DELETE FROM game_codes WHERE code_hash = $1 RETURNING user_id, challenge, expires_at > now() AS fresh',
+    'DELETE FROM game_codes WHERE code_hash = $1 RETURNING user_id, challenge, character_id, expires_at > now() AS fresh',
     [sha256(code)],
   );
   if (!spent?.fresh || spent.challenge !== sha256(verifier, 'base64url')) throw refused;
@@ -90,7 +115,13 @@ export async function redeemGameCode(request, { code, verifier } = {}, origin = 
     [spent.user_id],
   );
   if (!person) throw refused;
-  return { id: person.id, username: person.username || 'Adventurer' };
+  const identity = { id: person.id, username: person.username || 'Adventurer' };
+  if (!spent.character_id) return identity;
+  // As it stands now. It may have been given away or changed since the code was made.
+  const { rows: [row] } = await pool.query(`${CHARACTERS} AND c.id = $2`, [spent.user_id, spent.character_id]);
+  const { character } = row ? characterForGame(row) : { character: null };
+  if (!character) throw refused;
+  return { ...identity, character };
 }
 
 export async function setGameAccess(actor, id, { allowed } = {}, origin = ORIGIN) {

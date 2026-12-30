@@ -69,6 +69,46 @@ try {
   assert.deepEqual(who.body, { id: alice.id, username: `game0${suffix}` });
   assert.equal((await redeem(codeOf(first), a.verifier)).status, 400, 'a code works once');
 
+  // A character comes along only when it is one's own, still there and complete.
+  const attributes = { STR: 15, CON: 14, AGL: 9, INT: 12, WIL: 13, CHA: 10 };
+  const character = async (owner, change = {}) => {
+    const row = { name: 'Thora', kin: 'Dwarf', profession: 'Knight', attributes, notes: 'SECRET', ...change };
+    return (await database.query(
+      `INSERT INTO characters (user_id, name, kin, profession, age, attributes, skill_levels, notes, background, equipment)
+       VALUES ($1, $2, $3, $4, 'Adult', $5, '{"Swords": 14}', $6, 'SECRET', '{"equipped": {"weapons": [{"name": "Broadsword"}]}}') RETURNING id`,
+      [owner.id, row.name, row.kin, row.profession, row.attributes, row.notes])).rows[0].id;
+  };
+  const thora = await character(alice);
+  const orc = await character(alice, { kin: 'Orc' });
+  const foreign = await character(bob);
+  assert.equal((await call('GET', '/game/characters')).status, 401);
+  const { characters } = (await call('GET', '/game/characters', { token: alice.token })).body;
+  assert.deepEqual(characters.map((c) => [c.id, c.problem === null]).sort(), [[thora, true], [orc, false]].sort());
+  assert.equal(JSON.stringify(characters).includes('SECRET'), false);
+  a = attempt();
+  const bring = (id) => ask(alice.token, a, { character: id });
+  assert.equal((await bring(foreign)).body.error.code, 'CHARACTER_NOT_FOUND');
+  assert.equal((await bring(randomUUID())).status, 404);
+  assert.equal((await bring(orc)).body.error.code, 'CHARACTER_NOT_READY');
+  assert.equal((await bring('x')).status, 400);
+  assert.equal((await bring({ id: thora })).status, 400);
+  const sent = await redeem(codeOf(await bring(thora)), a.verifier);
+  assert.equal(sent.status, 200);
+  assert.deepEqual([sent.body.character.id, sent.body.character.skills, sent.body.character.worn.weapons], [thora, { Swords: 14 }, ['Broadsword']]);
+  assert.equal(JSON.stringify(sent.body).includes('SECRET'), false);
+  for (const [label, change] of [
+    ['made incomplete', "UPDATE characters SET kin = 'Orc' WHERE id = $1"],
+    ['given away', `UPDATE characters SET kin = 'Dwarf', user_id = '${bob.id}' WHERE id = $1`],
+  ]) {
+    const made = codeOf(await bring(thora));
+    await database.query(change, [thora]);
+    assert.equal((await redeem(made, a.verifier)).status, 400, label);
+    await database.query("UPDATE characters SET kin = 'Dwarf', user_id = $2 WHERE id = $1", [thora, alice.id]);
+  }
+  const lost = codeOf(await bring(thora));
+  await database.query('DELETE FROM characters WHERE id = $1', [thora]);
+  assert.equal((await redeem(lost, a.verifier)).status, 400, 'deleted');
+
   // A wrong verifier spends the code; a newer code replaces the older one.
   a = attempt();
   let code = codeOf(await ask(alice.token, a));
@@ -101,7 +141,7 @@ try {
 
   // The tables are not reachable through the general data endpoint, and expired codes are cleaned up.
   assert.ok((await call('POST', '/data/query', { token: admin, body: { table: 'game_codes', action: 'select' } })).status >= 400);
-  await database.query("INSERT INTO game_codes VALUES ($1, $2, 'x', now() - interval '30 days')", [`old-${suffix}`, bob.id]);
+  await database.query("INSERT INTO game_codes (code_hash, user_id, challenge, expires_at) VALUES ($1, $2, 'x', now() - interval '30 days')", [`old-${suffix}`, bob.id]);
   await call('POST', '/admin/housekeeping/run', { token: admin, body: {} });
   assert.equal((await database.query('SELECT 1 FROM game_codes WHERE code_hash = $1', [`old-${suffix}`])).rowCount, 0);
   console.log('Game sign-in: all checks passed');

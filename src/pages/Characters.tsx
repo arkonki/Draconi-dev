@@ -5,6 +5,9 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Character } from '../types/character';
 import { CharacterCard } from '../components/character/CharacterCard';
 import { useAuth } from '../contexts/useAuth';
+import { useGameStatus } from '../hooks/useGameStatus';
+import { playAddress } from '../lib/api/mistyVale';
+import { isHandheld } from '../lib/handheld';
 import { CharacterCreationWizard } from '../components/character/CharacterCreationWizard';
 import { LoadingSpinner } from '../components/shared/LoadingSpinner';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
@@ -17,6 +20,8 @@ import { VersionDisplay } from '../components/shared/VersionDisplay';
 
 export function Characters() {
   const { user } = useAuth();
+  const { data: game } = useGameStatus();
+  const gameOrigin = game?.allowed && !isHandheld() ? game.origin : null;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -183,7 +188,7 @@ export function Characters() {
                   </div>
                 )}
                 
-                <CharacterCard character={character} />
+                <CharacterCard character={character} playHref={gameOrigin && !isSelectionMode ? playAddress(gameOrigin, character.id) : undefined} />
                 
                 {/* Click Overlay */}
                 {isSelectionMode && <div className="absolute inset-0 z-10 rounded-xl bg-white/0" />}

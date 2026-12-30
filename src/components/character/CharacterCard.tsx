@@ -1,13 +1,15 @@
 import React from 'react';
 import { Character } from '../../types/character';
-import { Dumbbell, Heart, Feather, Brain, Zap, UserCog, User } from 'lucide-react';
+import { Dumbbell, Heart, Feather, Brain, Zap, UserCog, User, Swords } from 'lucide-react';
 import { PortraitImage } from '../shared/PortraitImage';
 
 interface CharacterCardProps {
   character: Character;
+  /** Opens the digital game with this character, for those who may play it. */
+  playHref?: string;
 }
 
-export function CharacterCard({ character }: CharacterCardProps) {
+export function CharacterCard({ character, playHref }: CharacterCardProps) {
   const getAttributeColor = (value: number) => {
     if (value >= 16) return 'text-purple-700 bg-purple-50 border-purple-200';
     if (value >= 14) return 'text-blue-700 bg-blue-50 border-blue-200';
@@ -100,6 +102,18 @@ export function CharacterCard({ character }: CharacterCardProps) {
                 </span>
             )}
         </div>
+        {playHref && (
+          <a
+            href={playHref}
+            target="_blank"
+            rel="noopener"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+            className="flex items-center justify-center gap-2 rounded-md border border-gray-200 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+          >
+            <Swords className="h-3.5 w-3.5" /> Play in Misty Vale
+          </a>
+        )}
       </div>
     </div>
   );

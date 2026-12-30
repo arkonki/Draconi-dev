@@ -258,7 +258,7 @@ local and Docker development continue to use their configured host fallbacks.
 
 People can sign in to the game with their account here. Set `GAME_ORIGIN` to the game's exact origin (an empty value turns the connection off) and `DRACONI_ORIGIN` to this site's origin on the game's server. Then give people access one by one in **Settings > Admin Panel > Users > Edit**. They see **Play Misty Vale** in the menu, on computers only.
 
-The game gets a one-time code that lasts 60 seconds and exchanges it for the person's id and username (`server/gameLogin.js`). It has no other access. `npm run test:game-login` checks the whole exchange against a running server.
+The game gets a one-time code that lasts 60 seconds and exchanges it for the person's id and username (`server/gameLogin.js`). With **Play in Misty Vale** on a character's card the person can take that one character along: the game gets a copy of its rules part (`server/gameCharacter.js`), never notes, background, looks or portrait. It has no other access and changes nothing here. `npm run test:game-login` checks the whole exchange against a running server.
 
 ### Deploying to the server
 

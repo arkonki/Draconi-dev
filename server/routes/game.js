@@ -1,4 +1,4 @@
-import { createGameCode, gameStatus, redeemGameCode, setGameAccess } from '../gameLogin.js';
+import { createGameCode, gameCharacters, gameStatus, redeemGameCode, setGameAccess } from '../gameLogin.js';
 import { readJson, sendJson } from '../http.js';
 import { signedIn } from './router.js';
 
@@ -7,6 +7,7 @@ const SMALL = 4_096;
 // Signing in to Misty Vale with a Draconi account.
 export const gameRoutes = [
   ['GET', '/api/game/status', signedIn((user) => gameStatus(user))],
+  ['GET', '/api/game/characters', signedIn((user) => gameCharacters(user))],
   ['POST', '/api/game/code', signedIn(async (user, { request }) => createGameCode(user, await readJson(request, SMALL)))],
   // Called by the game's own server, which has no session here: the one-time code is the proof.
   ['POST', '/api/game/identity', async ({ request, response }) => {
