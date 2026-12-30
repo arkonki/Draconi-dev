@@ -41,6 +41,9 @@ const PartyView = lazy(() =>
 const PartyJoinPage = lazy(() =>
   import('./pages/PartyJoinPage').then((module) => ({ default: module.PartyJoinPage }))
 );
+const ConnectMistyVale = lazy(() =>
+  import('./pages/ConnectMistyVale').then((module) => ({ default: module.ConnectMistyVale }))
+);
 const ProjectorDisplayPage = lazy(() =>
   import('./pages/ProjectorDisplayPage').then((module) => ({ default: module.ProjectorDisplayPage }))
 );
@@ -93,6 +96,7 @@ export function AppRoutes() {
                       <Route path="/adventure-party/:id" element={<LegacyPartyRedirect />} />
                       <Route path="/party/join/:inviteCode" element={<PartyJoinPage />} />
                       <Route path="/notes" element={<Notes />} />
+                      <Route path="/connect/misty-vale" element={<ConnectMistyVale />} />
                       <Route path="/settings" element={<Settings />} />
                       <Route path="*" element={<Navigate to="/" replace />} />
                     </Routes>

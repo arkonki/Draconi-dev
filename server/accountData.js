@@ -19,6 +19,7 @@ const OWNED_TABLES = [
   ['messages', 'user_id'],
   ['campaign_memberships', 'user_id'],
   ['user_notification_settings', 'user_id'],
+  ['game_access', 'user_id'],
 ];
 const CREATED_TABLES = [
   ['parties', 'created_by'],

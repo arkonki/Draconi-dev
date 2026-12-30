@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { AlertTriangle, ShieldCheck } from 'lucide-react';
 import { AccessibleDialog } from '../shared/AccessibleDialog';
 import { Button } from '../shared/Button';
+import { setGameAccess } from '../../lib/api/mistyVale';
 import {
   normalizeRole,
   updateAdminUser,
@@ -34,6 +35,8 @@ export function UserEditModal({ user, isSelf, onClose, onSaved }: UserEditModalP
     role: normalizeRole(user.role),
     is_active: user.is_active,
   });
+  const connected = typeof user.game_access === 'boolean';
+  const [gameAccess, setAccess] = useState(user.game_access === true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,7 +51,8 @@ export function UserEditModal({ user, isSelf, onClose, onSaved }: UserEditModalP
     return next;
   }, [form, user]);
 
-  const changeCount = Object.keys(changes).length;
+  const accessChanged = connected && gameAccess !== user.game_access;
+  const changeCount = Object.keys(changes).length + (accessChanged ? 1 : 0);
   const promoting = changes.role === 'admin';
   const demoting = user.role === 'admin' && changes.role !== undefined && changes.role !== 'admin';
   const deactivating = changes.is_active === false;
@@ -60,9 +64,10 @@ export function UserEditModal({ user, isSelf, onClose, onSaved }: UserEditModalP
     setSaving(true);
     setError(null);
     try {
-      const { user: updated } = await updateAdminUser(user.id, changes);
-      const labels = Object.keys(changes).map((key) => key.replace('_', ' ')).join(', ');
-      onSaved({ ...user, ...updated }, `Saved changes to ${updated.username || updated.email} (${labels}).`);
+      const updated = Object.keys(changes).length > 0 ? (await updateAdminUser(user.id, changes)).user : user;
+      if (accessChanged) await setGameAccess(user.id, gameAccess);
+      const labels = [...Object.keys(changes).map((key) => key.replace('_', ' ')), ...(accessChanged ? ['game access'] : [])].join(', ');
+      onSaved({ ...user, ...updated, game_access: connected ? gameAccess : user.game_access }, `Saved changes to ${updated.username || updated.email} (${labels}).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the changes.');
     } finally {
@@ -152,6 +157,24 @@ export function UserEditModal({ user, isSelf, onClose, onSaved }: UserEditModalP
             </p>
           )}
         </fieldset>
+
+        {connected && (
+          <fieldset className="space-y-2">
+            <legend className="mb-1 text-sm font-medium text-gray-700">Misty Vale</legend>
+            <label className="flex items-center gap-3 text-sm text-gray-800">
+              <input
+                type="checkbox"
+                className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                checked={gameAccess}
+                onChange={(e) => setAccess(e.target.checked)}
+              />
+              Can play the digital game with this account
+            </label>
+            {accessChanged && !gameAccess && (
+              <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-900">They cannot sign in to the game again. If the game is open now, it stays open for up to 14 days. Their journeys are kept.</p>
+            )}
+          </fieldset>
+        )}
 
         {isSelf && (
           <p className="rounded-lg bg-gray-50 p-3 text-xs text-gray-600">

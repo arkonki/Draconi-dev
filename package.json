@@ -32,6 +32,7 @@
     "test:combat": "node scripts/combat-smoke.mjs",
     "test:table": "node scripts/table-smoke.mjs",
     "test:connections": "node scripts/connections-smoke.mjs",
+    "test:game-login": "node scripts/game-login-smoke.mjs",
     "test:roles": "node scripts/roles-smoke.mjs",
     "test:ai": "node scripts/ai-smoke.mjs",
     "test:live": "bash scripts/test-live.sh",

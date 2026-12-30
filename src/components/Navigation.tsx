@@ -2,6 +2,9 @@ import { useState, useEffect, useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/useAuth';
 import { useDice } from './dice/useDice';
+import { useGameStatus } from '../hooks/useGameStatus';
+import { playAddress } from '../lib/api/mistyVale';
+import { isHandheld } from '../lib/handheld';
 import { useCampaignRoleLabel, type RoleBadgeKind } from '../hooks/useCampaignRoleLabel';
 import {
   Users,
@@ -18,6 +21,7 @@ import {
   Menu,
   X,
   ChevronDown,
+  Swords,
 } from 'lucide-react';
 
 export function Navigation() {
@@ -25,6 +29,9 @@ export function Navigation() {
   const { signOut, role, user } = useAuth();
   const badge = useCampaignRoleLabel();
   const { toggleDiceRoller } = useDice();
+  const { data: game } = useGameStatus();
+  // The digital game: for those who have access, and on computers only.
+  const gameLink = game?.allowed && game.origin && !isHandheld() ? playAddress(game.origin) : null;
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const navRef = useRef<HTMLElement>(null);
@@ -110,6 +117,17 @@ export function Navigation() {
                     <span>{label}</span>
                   </Link>
                 ))}
+              {gameLink && (
+                <a
+                  href={gameLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center space-x-2 px-3 py-2 rounded-lg text-sm font-medium text-amber-300 transition-all hover:bg-gray-800 hover:text-amber-200"
+                >
+                  <Swords className="w-4 h-4" />
+                  <span>Play Misty Vale</span>
+                </a>
+              )}
             </div>
 
             <div className="h-6 w-px bg-gray-700/50" />
@@ -236,6 +254,19 @@ export function Navigation() {
                   {label}
                 </Link>
               ))}
+            {/* This menu also opens in a narrow window on a computer. */}
+            {gameLink && (
+              <a
+                href={gameLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={handleLinkClick}
+                className="flex items-center gap-3 px-4 py-3.5 rounded-xl text-base font-medium text-amber-300 transition-colors hover:bg-gray-800"
+              >
+                <Swords className="w-5 h-5" />
+                Play Misty Vale
+              </a>
+            )}
           </div>
 
           {/* Mobile Footer Actions */}

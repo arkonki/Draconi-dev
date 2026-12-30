@@ -23,6 +23,7 @@ SUITES=(
   "combat:COMBAT:0"
   "table:TABLE:0"
   "connections:CONN:0"
+  "game-login:GAME:0"
   "workflow:WORKFLOW:0"
   "game-data-usage:GAMEDATA:0"
   "security:SECURITY:0"
@@ -61,7 +62,7 @@ PSQL='psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=0'
 WORK=/app/server
 
 compose_up_for_tests() {
-  AI_KEY_ENCRYPTION_SECRET="$SECRET" OPENROUTER_BASE_URL="$STAND_IN_URL" AI_CALLS_PER_MINUTE=500 docker compose up -d "$@"
+  GAME_ORIGIN="http://127.0.0.1:8147" AI_KEY_ENCRYPTION_SECRET="$SECRET" OPENROUTER_BASE_URL="$STAND_IN_URL" AI_CALLS_PER_MINUTE=500 docker compose up -d "$@"
 }
 
 # Puts the stack back the way it normally runs, with the live-test settings gone.

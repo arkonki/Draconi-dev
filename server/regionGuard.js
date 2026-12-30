@@ -22,6 +22,8 @@ const OPEN_PATHS = new Set([
   '/api/auth/verify-email/resend',
   // A table display opened with its own secret link, which a GM shares on purpose.
   '/api/functions/get-player-display-state',
+  // The game's own server, wherever it is hosted. It needs a one-time code that a signed-in person was given.
+  '/api/game/identity',
 ]);
 
 function ipv4ToNumber(address) {

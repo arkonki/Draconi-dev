@@ -22,6 +22,8 @@ export interface AdminUser {
   owned_campaigns: number;
   campaign_count: number;
   active_sessions: number;
+  /** Whether they may play Misty Vale; null or missing when this site is not connected to the game. */
+  game_access?: boolean | null;
 }
 
 export interface UserImpact {

@@ -115,9 +115,12 @@ export async function listUsers(actor) {
        (SELECT count(*) FROM parties p WHERE p.created_by = u.id)::int AS owned_campaigns,
        (SELECT count(*) FROM campaign_memberships m WHERE m.user_id = u.id)::int AS campaign_count,
        (SELECT count(*) FROM app_sessions s WHERE s.user_id = u.id AND s.expires_at > now())::int AS active_sessions,
-       (SELECT max(s.last_seen_at) FROM app_sessions s WHERE s.user_id = u.id) AS last_seen_at
+       (SELECT max(s.last_seen_at) FROM app_sessions s WHERE s.user_id = u.id) AS last_seen_at,
+       CASE WHEN $1 THEN EXISTS (SELECT 1 FROM game_access g WHERE g.user_id = u.id) END AS game_access
      FROM users u
      ORDER BY u.created_at DESC`,
+    // null: this site is not connected to the game.
+    [Boolean(process.env.GAME_ORIGIN?.trim())],
   );
   return { users: rows };
 }

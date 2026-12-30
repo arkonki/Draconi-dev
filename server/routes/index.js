@@ -3,6 +3,7 @@ import { adminRoutes } from './admin.js';
 import { aiRoutes } from './ai.js';
 import { authRoutes } from './auth.js';
 import { dataRoutes } from './data.js';
+import { gameRoutes } from './game.js';
 
 export { findRoute, queryOf } from './router.js';
 
@@ -14,4 +15,5 @@ export const apiRoutes = [
   ...adminRoutes,
   ...authRoutes,
   ...dataRoutes,
+  ...gameRoutes,
 ];
