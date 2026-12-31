@@ -4,6 +4,7 @@ import { useAuth } from './useAuth';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { SessionTimeoutContext } from './SessionTimeoutContextStore';
 import { isLiveCollaborativePath } from '../lib/realtime/collaborativeRoutes';
+import { isGameOpen } from '../lib/gameOpen';
 
 const TIMEOUT_DURATION = 30 * 60 * 1000; // 30 minutes
 const WARNING_DURATION = 30 * 1000; // 30 seconds
@@ -32,11 +33,23 @@ export function SessionTimeoutProvider({ children }: { children: React.ReactNode
       return;
     }
 
-    warningIdRef.current = setTimeout(() => {
-      setShowWarning(true);
+    const since = lastActivityRef.current;
+
+    // Playing Misty Vale in another tab counts as being here: signing out would end the game as well.
+    warningIdRef.current = setTimeout(async () => {
+      const playing = await isGameOpen();
+      if (lastActivityRef.current !== since) return;
+      if (playing) resetTimers();
+      else setShowWarning(true);
     }, TIMEOUT_DURATION - WARNING_DURATION);
 
     timeoutIdRef.current = setTimeout(async () => {
+      const playing = await isGameOpen();
+      if (lastActivityRef.current !== since) return;
+      if (playing) {
+        resetTimers();
+        return;
+      }
       await signOut();
       navigate('/login', { 
         state: { message: 'Your session has expired due to inactivity.' }
@@ -74,13 +87,21 @@ export function SessionTimeoutProvider({ children }: { children: React.ReactNode
       document.addEventListener(event, handleActivity);
     });
 
-    const activityCheckInterval = window.setInterval(() => {
+    const activityCheckInterval = window.setInterval(async () => {
       if (isCollaborativeRoute) {
         return;
       }
 
-      const inactiveTime = Date.now() - lastActivityRef.current;
-      
+      const since = lastActivityRef.current;
+      if (Date.now() - since < TIMEOUT_DURATION - WARNING_DURATION) return;
+      const playing = await isGameOpen();
+      if (lastActivityRef.current !== since) return;
+      if (playing) {
+        resetTimers();
+        return;
+      }
+      const inactiveTime = Date.now() - since;
+
       if (inactiveTime >= TIMEOUT_DURATION - WARNING_DURATION) {
         setShowWarning(true);
       }
